@@ -9,3 +9,4 @@ coverage/
 discord-post-draft.md
 forum-post-draft.md
 .env.r2-test
+/twine-cli.mjs

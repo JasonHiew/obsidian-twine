@@ -3,7 +3,7 @@ import tsParser from "@typescript-eslint/parser";
 
 export default [
 	{
-		ignores: ["node_modules/**", "main.js", "spikes/**", "coverage/**"],
+		ignores: ["node_modules/**", "main.js", "twine-cli.mjs", "spikes/**", "coverage/**"],
 	},
 	{
 		files: ["**/*.ts"],

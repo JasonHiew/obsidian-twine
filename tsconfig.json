@@ -14,5 +14,5 @@
     "lib": ["DOM", "ES2020"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "main.js"]
+  "exclude": ["node_modules", "main.js", "twine-cli.mjs"]
 }

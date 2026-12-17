@@ -6,6 +6,7 @@
 > - **Notification level.** *All* (upstream), *Errors only* (no "synced N files" notices on mobile) or *None*. In every mode an error that repeats every pass (offline, bad keys) is shown once until a sync succeeds.
 >
 > - **Line endings are not conflicts.** When two versions of a text file differ only in CRLF vs LF, the plain-LF version is kept on both sides instead of leaving a conflicted copy.
+> - **Headless sync on a server.** `twine-cli.mjs` (in each release) syncs a plain folder with the same bucket from Node 20+, with no Obsidian, so a Linux server or an AI agent can read and edit the vault and changes reach every device directly. See [Running on a server](#running-on-a-server).
 >
 > Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): *Add beta plugin* → `JasonHiew/obsidian-twine`. It keeps the plugin id `twine`, so existing settings carry over.
 
@@ -77,6 +78,102 @@ If you need to sideload instead (a pre-release build, or a fresh release that ha
 
 - **Android**: connect via USB with `adb` (`brew install android-platform-tools` on macOS), enable Developer Options + USB debugging on the phone, then `adb push manifest.json main.js /storage/emulated/0/<path-to-vault>/.obsidian/plugins/twine/`.
 - **iOS**: copy the files into the vault folder via the Files app, iCloud Drive, or another file-sync method you already use to get the vault onto the device.
+
+## Running on a server
+
+`twine-cli.mjs` is a single Node script that syncs a folder with the same bucket, with the same encryption, so a machine without Obsidian (a Linux VPS, an AI agent's box) becomes one more device. It is the plugin's own sync engine, S3 client and key derivation, so files move both ways with your phone and computer. It needs **Node 20 or newer** and nothing else.
+
+What it syncs, like the plugin: every file outside hidden folders. Deletions from other devices move files into `<vault>/.trash/`. The config folder (`.obsidian`) is left out unless you set `"syncConfigFolder": true`, and Twine's own plugin folder never syncs.
+
+### 1. Download
+
+```sh
+mkdir -p ~/.local/lib/twine
+curl -fsSL -o ~/.local/lib/twine/twine-cli.mjs \
+  https://github.com/JasonHiew/obsidian-twine/releases/latest/download/twine-cli.mjs
+node ~/.local/lib/twine/twine-cli.mjs --version
+```
+
+### 2. Create the config
+
+The field names are the plugin's settings (Settings → Twine on any synced device). Use the **same passphrase** as your other devices; if a device uses an imported recovery key instead, put that in `importedRecoveryKey` and leave `passphrase` empty.
+
+```sh
+mkdir -p ~/.config/twine
+umask 077
+cat > ~/.config/twine/vault.json <<'EOF'
+{
+  "endpoint": "https://<accountid>.r2.cloudflarestorage.com",
+  "region": "auto",
+  "bucket": "<bucket>",
+  "accessKeyId": "<access key id>",
+  "secretAccessKey": "<secret access key>",
+  "passphrase": "<your Twine passphrase>",
+  "deviceName": "vps"
+}
+EOF
+chmod 600 ~/.config/twine/vault.json
+```
+
+The CLI refuses to run if the config file is readable by group or others, and it never prints the keys or the passphrase. Optional fields: `syncConfigFolder` (default `false`), `configExcludePatterns`, `configDir` (default `.obsidian`), `saltBase64` (read from the bucket when empty) and `statePath`.
+
+The sync state (what was last synced, plus caches) is kept outside the vault, in `~/.local/state/twine/<hash of the vault path>.json` (`$XDG_STATE_HOME` is honoured), or wherever `--state <file>` points. Never copy a plugin's `data.json` to the server.
+
+### 3. First run
+
+```sh
+node ~/.local/lib/twine/twine-cli.mjs sync --vault ~/vault --config ~/.config/twine/vault.json --verbose
+```
+
+On an empty folder **the first run downloads the whole vault**, which can take a while for a large one. Files that already exist with the same content are left alone; a file that differs is kept as a `(conflicted copy …)` beside the bucket's version, as in the plugin.
+
+Options: `--once` (the default: one pass, then exit), `--watch <seconds>` (keep running, one pass every N seconds), `--state <file>`, `--verbose` (one line per file acted on).
+
+Exit codes: **0** synced, **1** error (details on stderr), **2** another run holds the lock (`<state file>.lock`), so overlapping timer runs exit at once. A lock left behind by a crashed run is taken over automatically.
+
+### 4. Run it every minute (systemd user timer)
+
+```sh
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/twine-sync.service <<EOF
+[Unit]
+Description=Twine vault sync
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$(command -v node) %h/.local/lib/twine/twine-cli.mjs sync --vault %h/vault --config %h/.config/twine/vault.json
+# 2 = the previous run is still going; not a failure.
+SuccessExitStatus=2
+EOF
+cat > ~/.config/systemd/user/twine-sync.timer <<'EOF'
+[Unit]
+Description=Twine vault sync every 60 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now twine-sync.timer
+sudo loginctl enable-linger "$USER"   # keep user timers running while you're logged out
+```
+
+Check it with `systemctl --user list-timers twine-sync.timer` and `journalctl --user -u twine-sync.service -f`.
+
+**Or with cron** (`crontab -e`), using the full path to `node` (`command -v node`):
+
+```cron
+* * * * * /usr/bin/node $HOME/.local/lib/twine/twine-cli.mjs sync --vault $HOME/vault --config $HOME/.config/twine/vault.json >> $HOME/.local/state/twine/cron.log 2>&1
+```
+
+**Or as a long-running process:** `twine-cli.mjs sync … --watch 60` under any supervisor; it stops cleanly on SIGINT/SIGTERM.
+
+Notes for an agent writing to the vault: write whole files (the CLI only syncs what is on disk when a pass runs), and expect a `(conflicted copy …)` file when the same note was also edited elsewhere since the last pass and Twine could not merge the two. Nothing is ever silently overwritten.
 
 ## Known limitations
 

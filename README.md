@@ -125,6 +125,8 @@ The sync state (what was last synced, plus caches) is kept outside the vault, in
 node ~/.local/lib/twine/twine-cli.mjs sync --vault ~/vault --config ~/.config/twine/vault.json --verbose
 ```
 
+If this server will also back the vault up to git (step 5), clone that repository into the vault folder **before** this first run (`git clone <repo url> ~/vault`), so Twine and git start from the same files.
+
 On an empty folder **the first run downloads the whole vault**, which can take a while for a large one. Files that already exist with the same content are left alone; a file that differs is kept as a `(conflicted copy …)` beside the bucket's version, as in the plugin.
 
 Options: `--once` (the default: one pass, then exit), `--watch <seconds>` (keep running, one pass every N seconds), `--state <file>`, `--verbose` (one line per file acted on).
@@ -142,8 +144,9 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=$(command -v node) %h/.local/lib/twine/twine-cli.mjs sync --vault %h/vault --config %h/.config/twine/vault.json
-# 2 = the previous run is still going; not a failure.
+# The flock is shared with the git backup in step 5, so a sync never runs mid-commit or mid-pull.
+ExecStart=$(command -v flock) -n -E 2 %h/.local/state/twine/vault.flock $(command -v node) %h/.local/lib/twine/twine-cli.mjs sync --vault %h/vault --config %h/.config/twine/vault.json
+# 2 = the previous run (or a backup) is still going; not a failure.
 SuccessExitStatus=2
 EOF
 cat > ~/.config/systemd/user/twine-sync.timer <<'EOF'
@@ -165,13 +168,77 @@ sudo loginctl enable-linger "$USER"   # keep user timers running while you're lo
 
 Check it with `systemctl --user list-timers twine-sync.timer` and `journalctl --user -u twine-sync.service -f`.
 
-**Or with cron** (`crontab -e`), using the full path to `node` (`command -v node`):
+**Or with cron** (`crontab -e`), using the full paths to `flock` and `node` (`command -v node`):
 
 ```cron
-* * * * * /usr/bin/node $HOME/.local/lib/twine/twine-cli.mjs sync --vault $HOME/vault --config $HOME/.config/twine/vault.json >> $HOME/.local/state/twine/cron.log 2>&1
+* * * * * /usr/bin/flock -n $HOME/.local/state/twine/vault.flock /usr/bin/node $HOME/.local/lib/twine/twine-cli.mjs sync --vault $HOME/vault --config $HOME/.config/twine/vault.json >> $HOME/.local/state/twine/cron.log 2>&1
+*/10 * * * * PATH=/usr/local/bin:/usr/bin:/bin $HOME/.local/lib/twine/vault-git-backup.sh >> $HOME/.local/state/twine/git-backup.log 2>&1
 ```
 
+(The second line only if you set up the git backup in step 5.)
+
 **Or as a long-running process:** `twine-cli.mjs sync … --watch 60` under any supervisor; it stops cleanly on SIGINT/SIGTERM.
+
+### 5. Optional: back the vault up to git from the server
+
+The server can also be the vault's **only** git backup machine. It needs push access to the repository (an SSH key or a credential helper that already works for `git push` in `~/vault`), and a commit identity (`git -C ~/vault config user.name …` and `user.email …`). The script below, every 10 minutes: takes the shared lock, runs a Twine pass so it backs up what the other devices just synced, commits everything except Twine's `data.json` (which the vault's `.gitignore` should exclude too; never commit it), Twine's in-progress temp files and `.trash/`, pulls with rebase, and pushes. On a rebase conflict it aborts the rebase and pushes nothing, so you can sort it out by hand.
+
+```sh
+cat > ~/.local/lib/twine/vault-git-backup.sh <<'EOF'
+#!/bin/sh
+# Twine pass, then commit, pull --rebase and push the vault. Run by twine-git-backup.timer.
+set -u
+VAULT="$HOME/vault"
+CONFIG="$HOME/.config/twine/vault.json"
+mkdir -p "$HOME/.local/state/twine"
+exec 9>"$HOME/.local/state/twine/vault.flock"
+# Wait for a running sync to finish; give up quietly if one is stuck.
+flock -w 300 9 || { echo "lock busy, skipping this backup"; exit 0; }
+
+rc=0
+node "$HOME/.local/lib/twine/twine-cli.mjs" sync --vault "$VAULT" --config "$CONFIG" || rc=$?
+[ "$rc" -eq 1 ] && echo "twine sync failed; backing up what is on disk" >&2
+
+cd "$VAULT" || exit 1
+git add -A -- . ':!.obsidian/plugins/twine/data.json' ':!*.twine-*.tmp' ':!.trash' || exit 1
+if ! git diff --cached --quiet; then
+  git commit -q -m "vault backup: $(date -u "+%Y-%m-%d %H:%M") UTC" || exit 1
+fi
+if ! git pull -q --rebase --autostash; then
+  git rebase --abort 2>/dev/null
+  echo "git pull --rebase hit a conflict; aborted, nothing pushed" >&2
+  exit 1
+fi
+git push -q || exit 1
+EOF
+chmod 700 ~/.local/lib/twine/vault-git-backup.sh
+
+cat > ~/.config/systemd/user/twine-git-backup.service <<EOF
+[Unit]
+Description=Twine vault git backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/lib/twine/vault-git-backup.sh
+EOF
+cat > ~/.config/systemd/user/twine-git-backup.timer <<'EOF'
+[Unit]
+Description=Twine vault git backup every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now twine-git-backup.timer
+```
+
+Check it with `journalctl --user -u twine-git-backup.service`. Once it runs, **turn off automatic git backups on every other device** (for example obsidian-git's auto commit, push and pull on a desktop), so only one machine runs git beside Twine: two devices pushing the same notes through both git and Twine is how conflicted copies appear.
 
 Notes for an agent writing to the vault: write whole files (the CLI only syncs what is on disk when a pass runs), and expect a `(conflicted copy …)` file when the same note was also edited elsewhere since the last pass and Twine could not merge the two. Nothing is ever silently overwritten.
 

@@ -148,7 +148,9 @@ export class TwineSettingTab extends PluginSettingTab {
 				"Every device syncing this bucket needs this version of Twine before any device turns this on. " +
 				"Turn it on first on the device whose setup you want to keep: when another device joins, its " +
 				"differing config files are kept as conflicted copies and the bucket's version wins. " +
-				"Restart Obsidian after config changes arrive from another device.",
+				"Restart Obsidian after config changes arrive from another device. Each device keeps its own " +
+				"list of enabled plugins (community-plugins.json is excluded by default), so a plugin added on " +
+				"another device arrives switched off.",
 		});
 
 		new Setting(containerEl)

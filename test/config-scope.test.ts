@@ -47,6 +47,8 @@ describe("ConfigSyncScope", () => {
 		expect(s.includesConfigPath(".obsidian/plugins/dataview/data.json")).toBe(true);
 		expect(s.includesConfigPath(".obsidian/workspace.json")).toBe(false);
 		expect(s.includesConfigPath(".obsidian/workspace-mobile.json")).toBe(false);
+		expect(s.includesConfigPath(".obsidian/community-plugins.json")).toBe(false);
+		expect(s.includesConfigPath(".obsidian/core-plugins.json")).toBe(true);
 		expect(s.includesConfigPath(".obsidian/plugins/text-extractor/cache/x.json")).toBe(false);
 	});
 

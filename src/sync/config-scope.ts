@@ -45,6 +45,9 @@ export const DEFAULT_CONFIG_EXCLUDES = [
 	"# Twine's own plugin folder (keys, passphrase, sync state) is never synced, whatever is listed here.",
 	"workspace.json",
 	"workspace-mobile.json",
+	"# Each device keeps its own list of enabled plugins: Obsidian drops any plugin whose files it can't",
+	"# load when it saves this list, so syncing it lets one device switch plugins off on the others.",
+	"community-plugins.json",
 	"plugins/text-extractor/cache/",
 	"**/.DS_Store",
 ].join("\n");

@@ -14,6 +14,7 @@ import { runSyncPass } from "./src/sync/sync-engine";
 import { BaseContentCache, SerializedBaseCache } from "./src/sync/base-cache";
 import { ConfigSyncScope } from "./src/sync/config-scope";
 import { registerSyncTriggers } from "./src/triggers/triggers";
+import { SetupPayload } from "./src/setup-code/setup-code";
 
 interface PluginData {
 	settings: TwineSettings;
@@ -111,6 +112,35 @@ export default class TwinePlugin extends Plugin {
 		return Boolean(
 			s.endpoint && s.bucket && s.accessKeyId && s.secretAccessKey && (s.passphrase || s.importedRecoveryKey)
 		);
+	}
+
+	/** Whether this device already has bucket settings a setup code would replace. */
+	hasBucketSettings(): boolean {
+		const s = this.settings;
+		return Boolean(s.endpoint || s.bucket || s.accessKeyId || s.secretAccessKey || s.passphrase || s.importedRecoveryKey);
+	}
+
+	/**
+	 * Fills the settings from a setup code (src/setup-code). The device name
+	 * stays. The salt is re-read from the bucket on the next pass. When the
+	 * code points at a different bucket than the one this device synced with,
+	 * the sync state is dropped too: a manifest from another bucket would read
+	 * every file missing there as deleted. The first pass then compares
+	 * contents instead, keeping any difference as a conflicted copy.
+	 */
+	async applySetupPayload(payload: SetupPayload): Promise<void> {
+		const previousTarget = this.getCacheTarget();
+		const hadTarget = Boolean(this.settings.endpoint && this.settings.bucket);
+		Object.assign(this.settings, payload, {
+			deviceName: this.settings.deviceName,
+			saltBase64: "",
+		});
+		this.cachedKeys = undefined;
+		if (hadTarget && this.getCacheTarget() !== previousTarget) {
+			this.syncManifest = new SyncManifest();
+			this.remoteMetaCache = new RemoteMetaCache();
+		}
+		await this.persist();
 	}
 
 	private getS3Config(): S3Config {

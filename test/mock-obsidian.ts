@@ -38,6 +38,14 @@ export class Setting {
 	addButton = vi.fn().mockReturnThis();
 }
 
+export class Modal {
+	contentEl = { empty: vi.fn(), createEl: vi.fn() };
+	constructor(public app: unknown) {}
+	open() {}
+	close() {}
+	setTitle = vi.fn().mockReturnThis();
+}
+
 export class App {}
 export class Vault {}
 export class TFile {}

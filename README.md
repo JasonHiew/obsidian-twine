@@ -6,6 +6,7 @@
 > - **Notification level.** *All* (upstream), *Errors only* (no "synced N files" notices on mobile) or *None*. In every mode an error that repeats every pass (offline, bad keys) is shown once until a sync succeeds.
 >
 > - **Line endings are not conflicts.** When two versions of a text file differ only in CRLF vs LF, the plain-LF version is kept on both sides instead of leaving a conflicted copy.
+> - **Setup codes.** Settings → Twine → *Copy setup code* puts the bucket settings and passphrase in one encrypted code; *Paste setup code* on the new device (or `twine-cli init` on a server) fills them in. See [Moving settings to a new device](#moving-settings-to-a-new-device).
 > - **Headless sync on a server.** `twine-cli.mjs` (in each release) syncs a plain folder with the same bucket from Node 20+, with no Obsidian, so a Linux server or an AI agent can read and edit the vault and changes reach every device directly. See [Running on a server](#running-on-a-server).
 >
 > Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): *Add beta plugin* → `JasonHiew/obsidian-twine`. It keeps the plugin id `twine`, so existing settings carry over.
@@ -79,6 +80,19 @@ If you need to sideload instead (a pre-release build, or a fresh release that ha
 - **Android**: connect via USB with `adb` (`brew install android-platform-tools` on macOS), enable Developer Options + USB debugging on the phone, then `adb push manifest.json main.js /storage/emulated/0/<path-to-vault>/.obsidian/plugins/twine/`.
 - **iOS**: copy the files into the vault folder via the Files app, iCloud Drive, or another file-sync method you already use to get the vault onto the device.
 
+## Moving settings to a new device
+
+A setup code copies everything a new device needs to join the bucket, so nothing has to be retyped:
+
+1. On a device that already syncs: Settings → Twine → **Copy setup code**. The code goes to the clipboard, and Twine shows a password of five random words (for example `maple-orbit-quiet-lantern-bison`) once.
+2. Send the code and the password **by different channels**, or keep the password in a password manager.
+3. On the new device: Settings → Twine → **Paste setup code**, then paste the code and type the password. On a server: `twine-cli init` (see [Running on a server](#running-on-a-server)).
+4. Delete the code from wherever you pasted it.
+
+The code holds the endpoint, region, bucket, access keys, passphrase (or the imported recovery key, if that is what the device uses), config-sync choices and notification level. It never holds the device name, the sync state or any cache, and it never holds the password. Each device keeps its own device name, and Twine asks before replacing settings a device already has.
+
+The code is encrypted with AES-256-GCM under a key stretched from the password with scrypt (N = 2^16, r = 8, p = 1, random salt). Twine always generates the password; there is no option to choose a short one. A wrong password, or a code changed or cut short in transit, is refused and changes nothing.
+
 ## Running on a server
 
 `twine-cli.mjs` is a single Node script that syncs a folder with the same bucket, with the same encryption, so a machine without Obsidian (a Linux VPS, an AI agent's box) becomes one more device. It is the plugin's own sync engine, S3 client and key derivation, so files move both ways with your phone and computer. It needs **Node 20 or newer** and nothing else.
@@ -96,7 +110,15 @@ node ~/.local/lib/twine/twine-cli.mjs --version
 
 ### 2. Create the config
 
-The field names are the plugin's settings (Settings → Twine on any synced device). Use the **same passphrase** as your other devices; if a device uses an imported recovery key instead, put that in `importedRecoveryKey` and leave `passphrase` empty.
+**With a setup code** (easiest): on a device that already syncs, Settings → Twine → *Copy setup code* (see [Moving settings to a new device](#moving-settings-to-a-new-device)), then on the server:
+
+```sh
+node ~/.local/lib/twine/twine-cli.mjs init --vault ~/vault --config ~/.config/twine/vault.json --device-name vps
+```
+
+It asks for the code and the password without echoing them, and writes the config with mode 600 and config-folder sync off. Never put the code or password on the command line, where shell history and `ps` keep them. To script it, pipe them as two lines on stdin.
+
+**By hand:** the field names are the plugin's settings (Settings → Twine on any synced device). Use the **same passphrase** as your other devices; if a device uses an imported recovery key instead, put that in `importedRecoveryKey` and leave `passphrase` empty.
 
 ```sh
 mkdir -p ~/.config/twine

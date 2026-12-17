@@ -4,6 +4,8 @@ import { deriveKeys, exportRecoveryKey, importRecoveryKey } from "./crypto/crypt
 import { NotificationLevel } from "./settings-schema";
 import { PassphraseMismatchError } from "./store/sync-meta";
 import { splitEndpointAndBucket } from "./util/endpoint";
+import { createSetupCode, generateSetupPassword, payloadFromSettings } from "./setup-code/setup-code";
+import { PasteSetupCodeModal, SetupCodeCreatedModal } from "./setup-code/setup-code-modals";
 
 export class TwineSettingTab extends PluginSettingTab {
 	constructor(
@@ -200,6 +202,38 @@ export class TwineSettingTab extends PluginSettingTab {
 				})
 			);
 
+		new Setting(containerEl).setName("Move settings to another device").setHeading();
+		containerEl.createEl("p", {
+			text:
+				"A setup code carries the endpoint, bucket, keys, passphrase (or imported recovery key) and config-sync " +
+				"choices, encrypted with a password Twine makes up. Paste it on the new device instead of retyping " +
+				"everything. The device name, sync state and caches never go in it.",
+		});
+		new Setting(containerEl)
+			.setName("Copy setup code")
+			.setDesc("Copies an encrypted code to the clipboard and shows its password once.")
+			.addButton((button) =>
+				button.setButtonText("Copy setup code").onClick(async () => {
+					button.setDisabled(true).setButtonText("Encrypting…");
+					try {
+						await this.copySetupCode();
+					} finally {
+						button.setDisabled(false).setButtonText("Copy setup code");
+					}
+				})
+			);
+		new Setting(containerEl)
+			.setName("Paste setup code")
+			.setDesc("Fills these settings from another device's setup code. Asks before replacing settings already here.")
+			.addButton((button) =>
+				button.setButtonText("Paste setup code").onClick(() => {
+					new PasteSetupCodeModal(this.app, this.plugin.hasBucketSettings(), async (payload) => {
+						await this.plugin.applySetupPayload(payload);
+						this.display();
+					}).open();
+				})
+			);
+
 		new Setting(containerEl).setName("Recovery").setHeading();
 
 		if (settings.importedRecoveryKey) {
@@ -243,6 +277,22 @@ export class TwineSettingTab extends PluginSettingTab {
 				text: `Last synced: ${new Date(settings.lastSyncedAt).toLocaleString()}`,
 			});
 		}
+	}
+
+	private async copySetupCode(): Promise<void> {
+		const settings = this.plugin.settings;
+		if (!settings.endpoint || !settings.bucket || !settings.accessKeyId || !settings.secretAccessKey) {
+			new Notice("Enter the endpoint, bucket and keys first.");
+			return;
+		}
+		if (!settings.passphrase && !settings.importedRecoveryKey) {
+			new Notice("Enter the passphrase first.");
+			return;
+		}
+		const password = generateSetupPassword();
+		const code = await createSetupCode(payloadFromSettings(settings), password);
+		await navigator.clipboard.writeText(code);
+		new SetupCodeCreatedModal(this.app, code, password).open();
 	}
 
 	private async exportRecoveryKey(): Promise<void> {

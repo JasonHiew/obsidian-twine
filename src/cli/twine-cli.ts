@@ -7,6 +7,7 @@ import { createNodeFetcher } from "./node-fetcher";
 import { defaultStatePath, isInside } from "./state";
 import { CliSyncSession, PassSummary } from "./sync-session";
 import { Fetcher } from "../store/s3-client";
+import { runInit } from "./init";
 
 declare const TWINE_VERSION: string;
 
@@ -15,8 +16,12 @@ export const EXIT_ERROR = 1;
 export const EXIT_LOCKED = 2;
 
 const USAGE = `Usage: twine-cli sync --vault <dir> --config <file> [options]
+       twine-cli init --vault <dir> --config <file> [--device-name <name>] [--force]
 
-Syncs a vault folder with the Twine bucket that the Obsidian apps use.
+sync: syncs a vault folder with the Twine bucket that the Obsidian apps use.
+init: writes the config file from a setup code (Settings → Twine → Copy setup
+      code). The code and its password are read from a prompt, or as two lines
+      on stdin; never pass them as arguments.
 
 Options:
   --vault <dir>       Vault folder (created if missing).
@@ -25,17 +30,21 @@ Options:
   --once              One sync pass, then exit (default).
   --watch <seconds>   Keep running, one pass every <seconds>.
   --verbose           Log every file action.
+  --device-name <n>   init: this device's name in conflicted copies (default: host name).
+  --force             init: replace an existing config file.
   --version, --help
 
 Exit codes: 0 synced, 1 error, 2 another run holds the lock.`;
 
 export interface CliArgs {
-	command: "sync" | "help" | "version";
+	command: "sync" | "init" | "help" | "version";
 	vault?: string;
 	config?: string;
 	state?: string;
 	watchSeconds?: number;
 	verbose: boolean;
+	deviceName?: string;
+	force?: boolean;
 }
 
 export class UsageError extends Error {}
@@ -46,8 +55,8 @@ export function parseArgs(argv: string[]): CliArgs {
 	const first = rest[0];
 	if (first === "--help" || first === "-h" || first === undefined) return args;
 	if (first === "--version" || first === "-v") return { ...args, command: "version" };
-	if (first !== "sync") throw new UsageError(`Unknown command: ${first}`);
-	args.command = "sync";
+	if (first !== "sync" && first !== "init") throw new UsageError(`Unknown command: ${first}`);
+	args.command = first;
 	rest.shift();
 
 	const value = (flag: string): string => {
@@ -79,6 +88,12 @@ export function parseArgs(argv: string[]): CliArgs {
 			case "--verbose":
 				args.verbose = true;
 				break;
+			case "--device-name":
+				args.deviceName = value(flag);
+				break;
+			case "--force":
+				args.force = true;
+				break;
 			case "--help":
 			case "-h":
 				return { ...args, command: "help" };
@@ -97,6 +112,8 @@ export interface CliIo {
 	fetcher?: Fetcher;
 	/** Resolves when the process is asked to stop (SIGINT/SIGTERM). */
 	stopSignal?: Promise<void>;
+	/** Reads one line without echoing it (init's code and password). */
+	readSecret?: (prompt: string) => Promise<string>;
 }
 
 const stamp = () => new Date().toISOString();
@@ -130,6 +147,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 		io.out(typeof TWINE_VERSION === "string" ? TWINE_VERSION : "dev");
 		return EXIT_OK;
 	}
+	if (args.command === "init") return runInit(args, io);
 
 	let config: CliConfig | undefined;
 	let lock: Lock | undefined;

@@ -5,6 +5,8 @@
 > - **Config folder sync.** Settings → Twine → Config folder → *Sync config folder* also syncs `.obsidian` (plugins, their settings, themes, snippets, hotkeys). Upstream Twine never sees that folder, because Obsidian's file index leaves it out. Exclusions are glob patterns, and `workspace.json`, `workspace-mobile.json` and `community-plugins.json` are excluded by default, so each device keeps its own list of enabled plugins: a plugin added on one device arrives on the others switched off. (Obsidian drops any plugin it cannot load from that list when it saves it, so syncing it lets one device switch plugins off on the others.) Twine's own plugin folder is never synced, whatever the patterns say: its `data.json` holds the bucket keys, the passphrase and per-device sync state. Each device installs and updates Twine itself. Install this fork on **every** device before turning it on anywhere: upstream Twine would try to download the config files through the file index and fail. Turn it on first on the device whose setup should win.
 > - **Notification level.** *All* (upstream), *Errors only* (no "synced N files" notices on mobile) or *None*. In every mode an error that repeats every pass (offline, bad keys) is shown once until a sync succeeds.
 >
+> - **Line endings are not conflicts.** When two versions of a text file differ only in CRLF vs LF, the plain-LF version is kept on both sides instead of leaving a conflicted copy.
+>
 > Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): *Add beta plugin* → `JasonHiew/obsidian-twine`. It keeps the plugin id `twine`, so existing settings carry over.
 
 A personal, end-to-end encrypted Obsidian vault sync plugin — no server to run, no subscription.

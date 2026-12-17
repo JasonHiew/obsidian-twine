@@ -7,6 +7,7 @@ import { PreconditionFailedError } from "../store/s3-client";
 import { sha256Hex } from "../util/hash";
 import { BaseContentCache, isBaseCacheEligibleBytes } from "./base-cache";
 import { mergeText } from "./text-merge";
+import { lineEndingOnlyWinner } from "./line-endings";
 
 export interface SyncEngineContext {
 	vault: VaultAdapter;
@@ -230,6 +231,29 @@ async function applyDownloadRemote(ctx: SyncEngineContext, entry: SyncPlanEntry)
 async function applyConflict(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
 	const remoteResult = await ctx.remote.get(entry.path);
 	const localBytes = await ctx.vault.readFile(entry.path);
+
+	// Same text, different line endings: not a conflict. Keep the plain-LF side
+	// on both ends instead of leaving a conflicted copy behind.
+	const lineEndingWinner = lineEndingOnlyWinner(localBytes, remoteResult.plaintext);
+	if (lineEndingWinner === "local") {
+		// A concurrent remote change makes this put fail; the next pass re-lists
+		// and classifies again, so nothing is lost.
+		const { etag } = await ctx.remote.put(entry.path, localBytes, { ifMatch: remoteResult.etag });
+		const stat = await ctx.vault.stat(entry.path);
+		const contentHash = await ctx.hashFn(localBytes);
+		ctx.manifest.set({ path: entry.path, contentHash, mtime: stat.mtime, size: stat.size, remoteEtag: etag, lastSyncedHash: contentHash });
+		await ctx.baseCache?.set(entry.path, localBytes);
+		ctx.log?.(`Line endings only differed for ${entry.path}; kept this device's LF version`);
+		return;
+	}
+	if (lineEndingWinner === "remote") {
+		await ctx.vault.writeFile(entry.path, remoteResult.plaintext);
+		const stat = await ctx.vault.stat(entry.path);
+		ctx.manifest.set({ path: entry.path, contentHash: remoteResult.contentHash, mtime: stat.mtime, size: stat.size, remoteEtag: remoteResult.etag, lastSyncedHash: remoteResult.contentHash });
+		await ctx.baseCache?.set(entry.path, remoteResult.plaintext);
+		ctx.log?.(`Line endings only differed for ${entry.path}; took the bucket's LF version`);
+		return;
+	}
 
 	// Attempt a diff3 merge only with an authenticated, cached text base and
 	// decodable text on both current sides. Any ambiguity falls through to the

@@ -50,10 +50,12 @@ describe("ConfigSyncScope", () => {
 		expect(s.includesConfigPath(".obsidian/plugins/text-extractor/cache/x.json")).toBe(false);
 	});
 
-	it("never includes its own data.json, even with no patterns", () => {
+	it("never includes anything in its own plugin folder, even with no patterns", () => {
 		const s = scope(true, "");
 		expect(s.includesConfigPath(".obsidian/plugins/twine/data.json")).toBe(false);
-		expect(s.includesConfigPath(".obsidian/plugins/twine/main.js")).toBe(true);
+		expect(s.includesConfigPath(".obsidian/plugins/twine/main.js")).toBe(false);
+		expect(s.includesConfigPath(".obsidian/plugins/twine/backup/data.json")).toBe(false);
+		expect(s.includesConfigPath(".obsidian/plugins/twine-other/main.js")).toBe(true);
 	});
 
 	it("only answers for paths inside the config folder", () => {

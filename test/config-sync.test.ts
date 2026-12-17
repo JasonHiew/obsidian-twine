@@ -74,11 +74,12 @@ describe("ObsidianVaultAdapter config folder", () => {
 		expect(vault.shouldSync(".obsidian/app.json")).toBe(false);
 	});
 
-	it("walks the config folder when on, skipping exclusions and its own data.json", async () => {
+	it("walks the config folder when on, skipping exclusions and its own plugin folder", async () => {
 		const { app } = fakeApp(disk(), ["Notes/a.md"]);
 		const vault = new ObsidianVaultAdapter(app, new ConfigSyncScope(".obsidian", true, DEFAULT_CONFIG_EXCLUDES, "twine"));
 		const paths = (await vault.listFiles()).map((f) => f.path).sort();
-		expect(paths).toEqual([".obsidian/app.json", ".obsidian/plugins/dataview/main.js", ".obsidian/plugins/twine/main.js", "Notes/a.md"]);
+		expect(paths).toEqual([".obsidian/app.json", ".obsidian/plugins/dataview/main.js", "Notes/a.md"]);
+		expect(vault.shouldSync(".obsidian/plugins/twine/main.js")).toBe(false);
 	});
 
 	it("reads, writes into new folders, and trashes config files on disk", async () => {

@@ -6,9 +6,11 @@ import { globToRegExp, parsePatternList } from "../util/glob";
  * so these files are listed and written through the raw data adapter instead
  * (see obsidian-vault-adapter.ts); this class only answers "is this path in scope".
  *
- * Twine's own data.json is always out of scope, whatever the settings say: it
- * holds the bucket keys, the passphrase and this device's sync manifest, which
- * must never be shared with another device.
+ * Twine's own plugin folder is always out of scope, whatever the settings say:
+ * its data.json holds the bucket keys, the passphrase and this device's sync
+ * manifest, which must never be shared with another device, and keeping the
+ * whole folder out also covers any file a later version stores there. Each
+ * device installs and updates Twine itself (BRAT or the plugin browser).
  */
 export class ConfigSyncScope {
 	private readonly excludes: RegExp[];
@@ -33,14 +35,14 @@ export class ConfigSyncScope {
 	includesConfigPath(path: string): boolean {
 		if (!this.enabled || !path.startsWith(this.prefix)) return false;
 		const relative = path.slice(this.prefix.length);
-		if (relative === `plugins/${this.ownPluginId}/data.json`) return false;
+		if (relative === `plugins/${this.ownPluginId}` || relative.startsWith(`plugins/${this.ownPluginId}/`)) return false;
 		return !this.excludes.some((re) => re.test(relative));
 	}
 }
 
 export const DEFAULT_CONFIG_EXCLUDES = [
 	"# One pattern per line, relative to the config folder. * and ** work; a trailing / means a folder.",
-	"# Twine's own settings (keys, passphrase, sync state) are never synced, whatever is listed here.",
+	"# Twine's own plugin folder (keys, passphrase, sync state) is never synced, whatever is listed here.",
 	"workspace.json",
 	"workspace-mobile.json",
 	"plugins/text-extractor/cache/",

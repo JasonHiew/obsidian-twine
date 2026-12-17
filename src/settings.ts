@@ -164,8 +164,8 @@ export class TwineSettingTab extends PluginSettingTab {
 			.setName("Excluded config files")
 			.setDesc(
 				"One pattern per line, relative to the config folder. * matches within a folder, ** across " +
-					"folders, a trailing / means a whole folder, # starts a comment. Twine's own settings are " +
-					"never synced."
+					"folders, a trailing / means a whole folder, # starts a comment. Twine's own plugin folder, which " +
+					"holds the bucket keys and passphrase, is never synced."
 			)
 			.addTextArea((area) => {
 				area.inputEl.rows = 7;

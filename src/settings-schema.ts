@@ -1,3 +1,5 @@
+import { DEFAULT_CONFIG_EXCLUDES } from "./sync/config-scope";
+
 export interface TwineSettings {
 	endpoint: string; // e.g. "https://<accountid>.r2.cloudflarestorage.com"
 	region: string; // "auto" for R2
@@ -25,7 +27,21 @@ export interface TwineSettings {
 	deviceName: string;
 	syncIntervalSeconds: number;
 	lastSyncedAt: number | null;
+	/** Also sync the vault's config folder (usually .obsidian): plugins, their
+	 * settings, themes, snippets, hotkeys. Off by default: every device syncing
+	 * this bucket needs a Twine version that understands config files before
+	 * any device turns it on. */
+	syncConfigFolder: boolean;
+	/** Exclusion patterns relative to the config folder, one per line. */
+	configExcludePatterns: string;
+	/** Which sync-pass notices to show. "all" is upstream behaviour (errors,
+	 * plus "synced N files" on mobile); "errors" drops the success notices;
+	 * "none" shows nothing (the desktop status bar still reports state).
+	 * In every mode a repeated identical error is shown once until a pass succeeds. */
+	notificationLevel: NotificationLevel;
 }
+
+export type NotificationLevel = "all" | "errors" | "none";
 
 export const DEFAULT_SETTINGS: TwineSettings = {
 	endpoint: "",
@@ -39,4 +55,7 @@ export const DEFAULT_SETTINGS: TwineSettings = {
 	deviceName: "",
 	syncIntervalSeconds: 20,
 	lastSyncedAt: null,
+	syncConfigFolder: false,
+	configExcludePatterns: DEFAULT_CONFIG_EXCLUDES,
+	notificationLevel: "all",
 };

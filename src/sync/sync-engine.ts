@@ -19,6 +19,11 @@ export interface SyncEngineContext {
 	persistManifest: () => Promise<void>;
 	baseCache?: BaseContentCache;
 	log?: (message: string) => void;
+	/** Paths this device syncs. Remote objects outside it are invisible to the
+	 * pass: never downloaded, and never deleted for being missing locally (for
+	 * example config-folder files while config sync is off on this device).
+	 * Omitted means every path is in scope. */
+	shouldSync?: (path: string) => boolean;
 }
 
 export interface SyncPassResult {
@@ -70,7 +75,8 @@ async function computeLocalStates(ctx: SyncEngineContext): Promise<LocalFileStat
 
 async function computeRemoteStates(ctx: SyncEngineContext): Promise<RemoteFileState[]> {
 	const objects = await ctx.remote.list();
-	return objects.map((o) => ({
+	const inScope = ctx.shouldSync ? objects.filter((o) => ctx.shouldSync!(o.path)) : objects;
+	return inScope.map((o) => ({
 		path: o.path,
 		contentHash: o.contentHash,
 		etag: o.etag,

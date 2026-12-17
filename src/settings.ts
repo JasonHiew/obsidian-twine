@@ -1,6 +1,7 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type TwinePlugin from "../main";
 import { deriveKeys, exportRecoveryKey, importRecoveryKey } from "./crypto/crypto";
+import { NotificationLevel } from "./settings-schema";
 import { PassphraseMismatchError } from "./store/sync-meta";
 import { splitEndpointAndBucket } from "./util/endpoint";
 
@@ -120,6 +121,59 @@ export class TwineSettingTab extends PluginSettingTab {
 					}
 				})
 			);
+
+		new Setting(containerEl)
+			.setName("Notifications")
+			.setDesc(
+				"Which sync notices to show. Errors only hides the \"synced N files\" notices on mobile. " +
+					"None hides every sync notice; the status bar on desktop still shows the sync state. " +
+					"The same error is shown once until a sync succeeds again."
+			)
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("all", "All")
+					.addOption("errors", "Errors only")
+					.addOption("none", "None")
+					.setValue(settings.notificationLevel)
+					.onChange(async (value) => {
+						settings.notificationLevel = value as NotificationLevel;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl).setName("Config folder").setHeading();
+		containerEl.createEl("p", {
+			text:
+				`Also sync ${this.app.vault.configDir}: plugins, their settings, themes, snippets and hotkeys. ` +
+				"Every device syncing this bucket needs this version of Twine before any device turns this on. " +
+				"Turn it on first on the device whose setup you want to keep: when another device joins, its " +
+				"differing config files are kept as conflicted copies and the bucket's version wins. " +
+				"Restart Obsidian after config changes arrive from another device.",
+		});
+
+		new Setting(containerEl)
+			.setName("Sync config folder")
+			.addToggle((toggle) =>
+				toggle.setValue(settings.syncConfigFolder).onChange(async (value) => {
+					settings.syncConfigFolder = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("Excluded config files")
+			.setDesc(
+				"One pattern per line, relative to the config folder. * matches within a folder, ** across " +
+					"folders, a trailing / means a whole folder, # starts a comment. Twine's own settings are " +
+					"never synced."
+			)
+			.addTextArea((area) => {
+				area.inputEl.rows = 7;
+				area.setValue(settings.configExcludePatterns).onChange(async (value) => {
+					settings.configExcludePatterns = value;
+					await this.plugin.saveSettings();
+				});
+			});
 
 		new Setting(containerEl).setName("Encryption passphrase").setHeading();
 		containerEl.createEl("p", {

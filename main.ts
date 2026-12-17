@@ -12,6 +12,7 @@ import { SyncManifest } from "./src/sync/manifest";
 import { SyncQueue } from "./src/sync/queue";
 import { runSyncPass } from "./src/sync/sync-engine";
 import { BaseContentCache, SerializedBaseCache } from "./src/sync/base-cache";
+import { ConfigSyncScope } from "./src/sync/config-scope";
 import { registerSyncTriggers } from "./src/triggers/triggers";
 
 interface PluginData {
@@ -237,8 +238,17 @@ export default class TwinePlugin extends Plugin {
 			const keys = await this.getKeys();
 			const s3Config = this.getS3Config();
 
+			const configScope = new ConfigSyncScope(
+				this.app.vault.configDir,
+				this.settings.syncConfigFolder,
+				this.settings.configExcludePatterns,
+				this.manifest.id
+			);
+			const vault = new ObsidianVaultAdapter(this.app, configScope);
+
 			const result = await runSyncPass({
-				vault: new ObsidianVaultAdapter(this.app),
+				vault,
+				shouldSync: (path) => vault.shouldSync(path),
 				remote: new S3RemoteAdapter(s3Config, keys, this.remoteMetaCache),
 				manifest: this.syncManifest,
 				deviceName: this.settings.deviceName || "unknown-device",
@@ -253,8 +263,9 @@ export default class TwinePlugin extends Plugin {
 
 			if (result.errors.length > 0) {
 				this.updateStatusBar("error", `${result.errors.length} file(s) failed`);
-				new Notice(`Twine: ${result.errors.length} file(s) failed to sync — see console.`);
+				this.notifyError("files-failed", `Twine: ${result.errors.length} file(s) failed to sync — see console.`);
 			} else {
+				this.lastErrorKey = undefined;
 				this.updateStatusBar("idle", new Date().toLocaleTimeString());
 
 				// addStatusBarItem() isn't supported on Obsidian mobile at all (desktop-only
@@ -263,18 +274,34 @@ export default class TwinePlugin extends Plugin {
 				// something, not on every idle poll, so it doesn't spam every ~20s.
 				const actedCount = result.plan.filter((entry) => entry.action !== "noop").length;
 				if (Platform.isMobile && actedCount > 0) {
-					new Notice(`🧵 Twine: synced ${actedCount} file${actedCount === 1 ? "" : "s"}.`);
+					this.notifySuccess(`🧵 Twine: synced ${actedCount} file${actedCount === 1 ? "" : "s"}.`);
 				}
 			}
 		} catch (error) {
 			this.updateStatusBar("error");
 			if (error instanceof PassphraseMismatchError) {
 				console.error("[twine] passphrase mismatch for this bucket");
-				new Notice("🧵 Twine: passphrase doesn't match this bucket — check Settings → Twine.");
+				this.notifyError("passphrase", "🧵 Twine: passphrase doesn't match this bucket — check Settings → Twine.");
 			} else {
 				console.error("[twine] sync pass failed", error);
-				new Notice(`Twine failed: ${String(error)}`);
+				this.notifyError(`failed:${String(error)}`, `Twine failed: ${String(error)}`);
 			}
 		}
+	}
+
+	/** Key of the last error notice shown, so the same failure repeating every
+	 * pass (offline, bad keys) shows one notice instead of one per interval.
+	 * Cleared by the next successful pass. */
+	private lastErrorKey?: string;
+
+	private notifyError(key: string, message: string): void {
+		if (this.settings.notificationLevel === "none") return;
+		if (key === this.lastErrorKey) return;
+		this.lastErrorKey = key;
+		new Notice(message);
+	}
+
+	private notifySuccess(message: string): void {
+		if (this.settings.notificationLevel === "all") new Notice(message);
 	}
 }

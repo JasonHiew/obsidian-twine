@@ -12,7 +12,13 @@ export class Plugin {
 	register = vi.fn();
 }
 
-export class Notice {}
+export class Notice {
+	/** Every notice shown, for tests asserting on notification behaviour. */
+	static shown: string[] = [];
+	constructor(message?: string) {
+		Notice.shown.push(String(message));
+	}
+}
 
 export const Platform = {
 	isMobile: false,

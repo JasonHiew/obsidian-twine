@@ -1,5 +1,12 @@
 # 🧵 Twine
 
+> **This is a fork** of [EnGassa/obsidian-twine](https://github.com/EnGassa/obsidian-twine) with two additions, both off or unchanged by default:
+>
+> - **Config folder sync.** Settings → Twine → Config folder → *Sync config folder* also syncs `.obsidian` (plugins, their settings, themes, snippets, hotkeys). Upstream Twine never sees that folder, because Obsidian's file index leaves it out. Exclusions are glob patterns; `workspace.json`, `workspace-mobile.json` and Twine's own `data.json` (keys, passphrase, per-device sync state) are never shared. Install this fork on **every** device before turning it on anywhere: upstream Twine would try to download the config files through the file index and fail. Turn it on first on the device whose setup should win.
+> - **Notification level.** *All* (upstream), *Errors only* (no "synced N files" notices on mobile) or *None*. In every mode an error that repeats every pass (offline, bad keys) is shown once until a sync succeeds.
+>
+> Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): *Add beta plugin* → `JasonHiew/obsidian-twine`. It keeps the plugin id `twine`, so existing settings carry over.
+
 A personal, end-to-end encrypted Obsidian vault sync plugin — no server to run, no subscription.
 
 Twine syncs your vault directly to a bucket you own (Cloudflare R2, Backblaze B2, or anything S3-compatible). There's no custom backend: the plugin talks straight to your bucket, encrypting everything client-side before it ever leaves your device. It exists as a personal alternative to Obsidian Sync's $4–8/mo subscription and to self-hosted CouchDB-based sync tools, which trade that subscription for a server you have to keep running and patched.

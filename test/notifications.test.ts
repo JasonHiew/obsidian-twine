@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, Notice, Platform, PluginManifest } from "obsidian";
 import TwinePlugin from "../main";
 import { DEFAULT_SETTINGS, NotificationLevel } from "../src/settings-schema";
@@ -69,6 +69,11 @@ describe("conflict and keep-open notices", () => {
 		shown().length = 0;
 		open().length = 0;
 		Platform.isMobile = false;
+		(globalThis as unknown as Record<string, unknown>).window = globalThis;
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
 	});
 
 	it("names the note and its copy at the errors-only level, and stays until tapped", () => {
@@ -80,21 +85,52 @@ describe("conflict and keep-open notices", () => {
 		expect(open()[0].duration).toBe(0);
 	});
 
+	it("updates one notice for further copies instead of stacking them", () => {
+		const p = plugin("errors") as unknown as Indicator;
+		p.notifyConflict("Daily/2026-12-18.md", "Daily/2026-12-18 (conflicted copy a).md");
+		p.notifyConflict("Daily/2026-12-18.md", "Daily/2026-12-18 (conflicted copy b).md");
+		p.notifyConflict("Lists/Todo.md", "Lists/Todo (conflicted copy c).md");
+		expect(open().map((n) => n.message)).toEqual([
+			'🧵 Twine: 3 conflicted copies of "2026-12-18.md" (2), "Todo.md". This device\'s versions are kept beside each note.',
+		]);
+	});
+
+	it("starts a fresh conflict notice once the last one was closed", () => {
+		const p = plugin("errors") as unknown as Indicator;
+		p.notifyConflict("a.md", "a (conflicted copy 1).md");
+		(open()[0] as unknown as { hide(): void }).hide();
+		p.notifyConflict("a.md", "a (conflicted copy 2).md");
+		expect(open().map((n) => n.message)).toEqual(['🧵 Twine: "a.md" changed on another device too. This device\'s version is kept as "a (conflicted copy 2).md".']);
+	});
+
 	it("shows no conflict notice at level none", () => {
 		const p = plugin("none") as unknown as Indicator;
 		p.notifyConflict("a.md", "a (conflicted copy).md");
 		expect(shown()).toEqual([]);
 	});
 
-	it("on mobile, shows a keep-open notice while edits upload and hides it once synced", () => {
+	it("on mobile, shows a keep-open notice only when uploading edits takes a while, and hides it once synced", () => {
 		Platform.isMobile = true;
 		const p = plugin("errors") as unknown as Indicator;
 		p.syncState.noteLocalChange("a.md");
-		expect(open()).toEqual([]); // typing: the bar only, no notice
 		p.syncState.passStarted();
-		expect(open().map((n) => n.message)).toEqual(["🧵 Twine: syncing your edits, keep Obsidian open."]);
+		vi.advanceTimersByTime(2_999);
+		expect(open()).toEqual([]); // a normal pass while typing: the bar only
+		vi.advanceTimersByTime(1);
+		expect(open().map((n) => n.message)).toEqual(["🧵 Twine: still syncing your edits, keep Obsidian open."]);
 		p.syncState.passFinished(true);
 		expect(open()).toEqual([]);
+	});
+
+	it("on mobile, shows no keep-open notice for a quick pass", () => {
+		Platform.isMobile = true;
+		const p = plugin("errors") as unknown as Indicator;
+		p.syncState.noteLocalChange("a.md");
+		p.syncState.passStarted();
+		vi.advanceTimersByTime(800);
+		p.syncState.passFinished(true);
+		vi.advanceTimersByTime(5_000);
+		expect(shown()).toEqual([]);
 	});
 
 	it("on mobile, keeps the notice up after a failed pass with edits left", () => {
@@ -110,6 +146,7 @@ describe("conflict and keep-open notices", () => {
 		const desktop = plugin("all") as unknown as Indicator;
 		desktop.syncState.noteLocalChange("a.md");
 		desktop.syncState.passStarted();
+		vi.advanceTimersByTime(5_000);
 		expect(open()).toEqual([]);
 
 		Platform.isMobile = true;
@@ -117,6 +154,7 @@ describe("conflict and keep-open notices", () => {
 		off.settings.mobileSyncNotice = false;
 		off.syncState.noteLocalChange("a.md");
 		off.syncState.passStarted();
+		vi.advanceTimersByTime(5_000);
 		expect(open()).toEqual([]);
 	});
 });

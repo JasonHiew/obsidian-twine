@@ -18,6 +18,9 @@ import { SyncDisplayState, SyncStateTracker } from "./src/triggers/sync-state";
 import { normalizePath } from "./src/util/path";
 import { SetupPayload } from "./src/setup-code/setup-code";
 
+/** How long a sync of this device's edits runs before the keep-open notice shows. */
+const KEEP_OPEN_DELAY_MS = 3_000;
+
 interface PluginData {
 	settings: TwineSettings;
 	manifest: unknown;
@@ -39,6 +42,13 @@ export default class TwinePlugin extends Plugin {
 	 * mobile bar and keep-open notice (addStatusBarItem shows nothing there). */
 	private syncState = new SyncStateTracker(() => this.renderSyncState());
 	private keepOpenNotice?: Notice;
+	/** Pending show of the keep-open notice: only a sync still running after
+	 * KEEP_OPEN_DELAY_MS gets it, so normal typing (a pass every few seconds)
+	 * shows just the bar. */
+	private keepOpenTimer?: number;
+	/** The one conflict notice on screen, and what it lists. */
+	private conflictNotice?: Notice;
+	private conflictCounts = new Map<string, number>();
 	private renderedState?: SyncDisplayState;
 	private baseCache?: BaseContentCache;
 	private baseCacheTarget?: string;
@@ -80,8 +90,7 @@ export default class TwinePlugin extends Plugin {
 
 	onunload(): void {
 		this.queue?.dispose();
-		this.keepOpenNotice?.hide();
-		this.keepOpenNotice = undefined;
+		this.hideKeepOpenNotice();
 		this.setBodyState(undefined);
 	}
 
@@ -310,16 +319,33 @@ export default class TwinePlugin extends Plugin {
 
 		const wantNotice = Platform.isMobile && this.settings?.mobileSyncNotice && (state === "syncing" || (state === "error" && this.syncState.hasUnsyncedChanges));
 		if (!wantNotice) {
-			this.keepOpenNotice?.hide();
-			this.keepOpenNotice = undefined;
+			this.hideKeepOpenNotice();
 			return;
 		}
-		const message =
-			state === "syncing"
-				? "🧵 Twine: syncing your edits, keep Obsidian open."
-				: "🧵 Twine: your edits haven't synced yet. Keep Obsidian open while it retries.";
+		if (state === "error") {
+			this.showKeepOpenNotice("🧵 Twine: your edits haven't synced yet. Keep Obsidian open while it retries.");
+			return;
+		}
+		const message = "🧵 Twine: still syncing your edits, keep Obsidian open.";
+		if (this.keepOpenNotice) this.keepOpenNotice.setMessage(message);
+		else if (this.keepOpenTimer === undefined) {
+			this.keepOpenTimer = window.setTimeout(() => {
+				this.keepOpenTimer = undefined;
+				if (this.syncState.state === "syncing") this.showKeepOpenNotice(message);
+			}, KEEP_OPEN_DELAY_MS);
+		}
+	}
+
+	private showKeepOpenNotice(message: string): void {
 		if (this.keepOpenNotice) this.keepOpenNotice.setMessage(message);
 		else this.keepOpenNotice = new Notice(message, 0);
+	}
+
+	private hideKeepOpenNotice(): void {
+		if (this.keepOpenTimer !== undefined) window.clearTimeout(this.keepOpenTimer);
+		this.keepOpenTimer = undefined;
+		this.keepOpenNotice?.hide();
+		this.keepOpenNotice = undefined;
 	}
 
 	private setBodyState(state: SyncDisplayState | undefined): void {
@@ -421,10 +447,23 @@ export default class TwinePlugin extends Plugin {
 	private notifyConflict(path: string, copyPath: string): void {
 		if (this.settings.notificationLevel === "none") return;
 		const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-		new Notice(
-			`🧵 Twine: "${name(path)}" changed on another device too. This device's version is kept as "${name(copyPath)}".`,
-			0
-		);
+		// One notice at a time: further copies update it rather than stacking a
+		// new notice per copy over the editor. Tapping it closes it; the next
+		// copy then starts a fresh one.
+		const stillShown = this.conflictNotice?.noticeEl?.isConnected === true;
+		if (!stillShown) this.conflictCounts.clear();
+		this.conflictCounts.set(path, (this.conflictCounts.get(path) ?? 0) + 1);
+
+		let message: string;
+		if (this.conflictCounts.size === 1 && this.conflictCounts.get(path) === 1) {
+			message = `🧵 Twine: "${name(path)}" changed on another device too. This device's version is kept as "${name(copyPath)}".`;
+		} else {
+			const list = [...this.conflictCounts].map(([p, n]) => (n === 1 ? `"${name(p)}"` : `"${name(p)}" (${n})`)).join(", ");
+			const total = [...this.conflictCounts.values()].reduce((a, b) => a + b, 0);
+			message = `🧵 Twine: ${total} conflicted copies of ${list}. This device's versions are kept beside each note.`;
+		}
+		if (stillShown) this.conflictNotice!.setMessage(message);
+		else this.conflictNotice = new Notice(message, 0);
 	}
 
 	private notifySuccess(message: string): void {

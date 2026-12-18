@@ -79,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${{ steps.manifest.outputs.version }}" \
-            main.js manifest.json styles.css \
+            main.js manifest.json styles.css twine-cli.mjs docs/AGENTS.md \
             --title "${{ steps.manifest.outputs.version }}" \
             --notes "Automated release for version ${{ steps.manifest.outputs.version }}. See the commit history for details."
 

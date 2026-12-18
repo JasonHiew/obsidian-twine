@@ -36,6 +36,19 @@ export interface SyncPassResult {
 	conflictCopies: { path: string; copyPath: string }[];
 }
 
+/**
+ * A local file changed between the pass reading it and the pass writing to
+ * it, usually because the editor saved while the user kept typing. The entry
+ * is skipped, like a concurrent remote write: the next pass sees the new
+ * content and decides again, so the save is never overwritten.
+ */
+export class LocalChangedError extends Error {
+	constructor(path: string) {
+		super(`${path} changed on this device during the sync pass`);
+		this.name = "LocalChangedError";
+	}
+}
+
 /** One pass's context: the caller's, plus what the pass reports back. */
 interface PassContext extends SyncEngineContext {
 	conflictCopies: { path: string; copyPath: string }[];
@@ -121,7 +134,9 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 			await applyEntry(ctx, entry);
 			await ctx.persistManifest();
 		} catch (error) {
-			if (error instanceof PreconditionFailedError) {
+			if (error instanceof LocalChangedError) {
+				ctx.log?.(`${entry.path} changed on this device mid-pass, will reconcile next pass`);
+			} else if (error instanceof PreconditionFailedError) {
 				// Remote changed concurrently since we listed it. Don't update the
 				// manifest for this path — leaving it stale means next pass will
 				// re-list, re-classify, and reconcile against the current remote state.
@@ -196,7 +211,13 @@ async function applyEntry(ctx: PassContext, entry: SyncPlanEntry): Promise<void>
 async function applyUploadLocal(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
 	const local = entry.local!;
 	const bytes = await ctx.vault.readFile(entry.path);
-	const contentHash = local.contentHash;
+	// Hash what is uploaded, not what was listed: the editor may have saved
+	// again since computeLocalStates() hashed the file. Recording the listed
+	// hash made the next pass read the device's own upload as a remote change
+	// and conflict with it (iPhone, 2026-12-18: five conflicted copies in a
+	// minute of typing). When the content moved on, the listed mtime stays in
+	// the manifest so the next pass rehashes the file.
+	const contentHash = await ctx.hashFn(bytes);
 
 	// Condition on the etag classify() just observed THIS pass (entry.remote),
 	// not the manifest's cached one — the cached value can go stale or (as
@@ -220,6 +241,7 @@ async function applyUploadLocal(ctx: SyncEngineContext, entry: SyncPlanEntry): P
 
 async function applyDownloadRemote(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
 	const result = await ctx.remote.get(entry.path);
+	await assertLocalUnchanged(ctx, entry.path, entry.local?.contentHash);
 	await ctx.vault.writeFile(entry.path, result.plaintext);
 	// Real mtime the vault just assigned, not Date.now() — see adapters.ts'
 	// VaultAdapter#stat doc comment (BACKLOG.md #8): using the wrong value here
@@ -241,6 +263,7 @@ async function applyDownloadRemote(ctx: SyncEngineContext, entry: SyncPlanEntry)
 async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<void> {
 	const remoteResult = await ctx.remote.get(entry.path);
 	const localBytes = await ctx.vault.readFile(entry.path);
+	const localHash = await ctx.hashFn(localBytes);
 
 	// Same text, different line endings: not a conflict. Keep the plain-LF side
 	// on both ends instead of leaving a conflicted copy behind.
@@ -257,6 +280,7 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 		return;
 	}
 	if (lineEndingWinner === "remote") {
+		await assertLocalUnchanged(ctx, entry.path, localHash);
 		await ctx.vault.writeFile(entry.path, remoteResult.plaintext);
 		const stat = await ctx.vault.stat(entry.path);
 		ctx.manifest.set({ path: entry.path, contentHash: remoteResult.contentHash, mtime: stat.mtime, size: stat.size, remoteEtag: remoteResult.etag, lastSyncedHash: remoteResult.contentHash });
@@ -286,8 +310,18 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 			const merged = mergeText(base, local, remote);
 			if (merged.status === "merged") {
 				const mergedBytes = new TextEncoder().encode(merged.text);
+				await assertLocalUnchanged(ctx, entry.path, localHash);
 				try {
 					const { etag } = await ctx.remote.put(entry.path, mergedBytes, { ifMatch: remoteResult.etag });
+					if (!(await localStillMatches(ctx, entry.path, localHash))) {
+						// Saved again while the merge uploaded. Keep that save: the bucket
+						// now has this device's text as read plus the other side's edits,
+						// so this device's text as read is the base the next pass merges
+						// the newer save against. The manifest stays as it was.
+						await ctx.baseCache?.set(entry.path, localBytes);
+						ctx.log?.(`${entry.path} changed on this device while its merge uploaded, will merge again next pass`);
+						return;
+					}
 					await ctx.vault.writeFile(entry.path, mergedBytes);
 					const stat = await ctx.vault.stat(entry.path);
 					const contentHash = await ctx.hashFn(mergedBytes);
@@ -308,6 +342,7 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 }
 
 async function preserveConflict(ctx: PassContext, entry: SyncPlanEntry, localBytes: Uint8Array, remoteResult: { plaintext: Uint8Array; etag: string; contentHash: string }): Promise<void> {
+	await assertLocalUnchanged(ctx, entry.path, await ctx.hashFn(localBytes));
 	const resolution = resolveConflict(entry, ctx.deviceName);
 	// The remote object remains canonical. Preserve the local divergent content
 	// at a collision-proof path, then replace the local original with remote's.
@@ -371,6 +406,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 async function applyDeleteLocal(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
+	await assertLocalUnchanged(ctx, entry.path, entry.local?.contentHash);
 	await ctx.vault.deleteFile(entry.path);
 	ctx.manifest.delete(entry.path);
 	ctx.baseCache?.delete(entry.path);
@@ -382,4 +418,26 @@ async function applyDeleteRemote(ctx: SyncEngineContext, entry: SyncPlanEntry): 
 	await ctx.remote.delete(entry.path, entry.remote?.etag);
 	ctx.manifest.delete(entry.path);
 	ctx.baseCache?.delete(entry.path);
+}
+
+/** Whether the local file still has `expectedHash` (undefined: still absent). */
+async function localStillMatches(ctx: SyncEngineContext, path: string, expectedHash: string | undefined): Promise<boolean> {
+	let bytes: Uint8Array;
+	try {
+		bytes = await ctx.vault.readFile(path);
+	} catch {
+		return expectedHash === undefined;
+	}
+	if (expectedHash === undefined) return false;
+	return (await ctx.hashFn(bytes)) === expectedHash;
+}
+
+/**
+ * Checked right before the pass writes or deletes a local file, after any
+ * network call: the user may have saved meanwhile, and that save must not be
+ * overwritten. Throws {@link LocalChangedError} so the entry waits for the
+ * next pass.
+ */
+async function assertLocalUnchanged(ctx: SyncEngineContext, path: string, expectedHash: string | undefined): Promise<void> {
+	if (!(await localStillMatches(ctx, path, expectedHash))) throw new LocalChangedError(path);
 }

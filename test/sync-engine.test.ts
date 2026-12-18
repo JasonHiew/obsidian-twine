@@ -470,3 +470,88 @@ describe("conflict copy reporting", () => {
 		expect(result.conflictCopies).toEqual([]);
 	});
 });
+
+describe("saves landing mid-pass (typing while a pass runs)", () => {
+	async function setup() {
+		const remote = new InMemoryRemote(); const vault = new InMemoryVault(); const manifest = new SyncManifest(); const cache = await makeCache();
+		const ctx = () => makeCtx(vault, remote, manifest, "iphone", cache);
+		vault.seed("n.md", "one\ntwo\nthree\n", 1);
+		await runSyncPass(ctx());
+		return { remote, vault, manifest, ctx };
+	}
+
+	it("doesn't conflict with its own upload when the editor saved between hashing and uploading", async () => {
+		const { remote, vault, ctx } = await setup();
+		vault.seed("n.md", "one\ntwo Can you\nthree\n", 2);
+		const read = vault.readFile.bind(vault); let reads = 0;
+		vault.readFile = async (p: string) => { if (++reads === 2) vault.seed("n.md", "one\ntwo Can you see \nthree\n", 3); return read(p); };
+		await runSyncPass(ctx());
+		vault.readFile = read;
+		expect(remote.readText("n.md")).toBe("one\ntwo Can you see \nthree\n");
+
+		vault.seed("n.md", "one\ntwo Can you see this?\nthree\n", 4);
+		const next = await runSyncPass(ctx());
+		expect(next.plan.map((e) => e.action)).toEqual(["uploadLocal"]);
+		expect(next.conflictCopies).toEqual([]);
+		expect(remote.readText("n.md")).toBe("one\ntwo Can you see this?\nthree\n");
+		expect(vault.allPaths()).toEqual(["n.md"]);
+	});
+
+	it("records the uploaded text after a save mid-upload, so an unchanged file is a noop next", async () => {
+		const { vault, ctx } = await setup();
+		vault.seed("n.md", "one\ntwo!\nthree\n", 2);
+		const read = vault.readFile.bind(vault); let reads = 0;
+		vault.readFile = async (p: string) => { if (++reads === 2) vault.seed("n.md", "one\ntwo!!\nthree\n", 3); return read(p); };
+		await runSyncPass(ctx());
+		vault.readFile = read;
+		const next = await runSyncPass(ctx());
+		expect(next.plan.map((e) => e.action)).toEqual(["noop"]);
+	});
+
+	it("doesn't overwrite a save that lands while a download is in flight, and merges it next pass", async () => {
+		const { remote, vault, ctx } = await setup();
+		await remote.seed("n.md", "ONE\ntwo\nthree\n", new Date(2_000_000).toISOString());
+		const get = remote.get.bind(remote);
+		remote.get = async (p: string) => { const r = await get(p); vault.seed("n.md", "one\ntwo\nthree typed\n", 5); return r; };
+		const first = await runSyncPass(ctx());
+		remote.get = get;
+		expect(first.errors).toEqual([]);
+		expect(vault.readText("n.md")).toBe("one\ntwo\nthree typed\n");
+
+		const next = await runSyncPass(ctx());
+		expect(next.conflictCopies).toEqual([]);
+		expect(vault.readText("n.md")).toBe("ONE\ntwo\nthree typed\n");
+		expect(remote.readText("n.md")).toBe("ONE\ntwo\nthree typed\n");
+	});
+
+	it("keeps a save that lands while a merge uploads, and merges it next pass", async () => {
+		const { remote, vault, ctx } = await setup();
+		await remote.seed("n.md", "ONE\ntwo\nthree\n", new Date(2_000_000).toISOString());
+		vault.seed("n.md", "one\ntwo\nthree typed\n", 3);
+		const put = remote.put.bind(remote);
+		remote.put = async (...args: Parameters<typeof put>) => { const r = await put(...args); vault.seed("n.md", "one\ntwo\nthree typed more\n", 6); return r; };
+		const first = await runSyncPass(ctx());
+		remote.put = put;
+		expect(first.conflictCopies).toEqual([]);
+		expect(vault.readText("n.md")).toBe("one\ntwo\nthree typed more\n");
+		expect(remote.readText("n.md")).toBe("ONE\ntwo\nthree typed\n");
+
+		const next = await runSyncPass(ctx());
+		expect(next.conflictCopies).toEqual([]);
+		expect(vault.readText("n.md")).toBe("ONE\ntwo\nthree typed more\n");
+		expect(remote.readText("n.md")).toBe("ONE\ntwo\nthree typed more\n");
+	});
+
+	it("doesn't write a conflicted copy over a save that landed after it read the file", async () => {
+		const { remote, vault, ctx } = await setup();
+		await remote.seed("n.md", "one\nREMOTE\nthree\n", new Date(2_000_000).toISOString());
+		vault.seed("n.md", "one\nlocal\nthree\n", 3);
+		// Read 1 hashes the file for the plan, read 2 is the conflict's; the save lands right after it.
+		const read = vault.readFile.bind(vault); let reads = 0;
+		vault.readFile = async (p: string) => { const r = await read(p); if (++reads === 2) vault.seed("n.md", "one\nlocal more\nthree\n", 7); return r; };
+		const first = await runSyncPass({ ...ctx(), baseCache: undefined });
+		vault.readFile = read;
+		expect(first.conflictCopies).toEqual([]);
+		expect(vault.readText("n.md")).toBe("one\nlocal more\nthree\n");
+	});
+});

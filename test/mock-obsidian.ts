@@ -17,6 +17,8 @@ export class Notice {
 	static shown: string[] = [];
 	/** Notices still on screen (not hidden). */
 	static open: Notice[] = [];
+	/** Like the real one: connected while on screen. */
+	noticeEl = { isConnected: true };
 	constructor(public message?: string, public duration?: number) {
 		Notice.shown.push(String(message));
 		Notice.open.push(this);
@@ -27,6 +29,7 @@ export class Notice {
 		return this;
 	}
 	hide(): void {
+		this.noticeEl.isConnected = false;
 		Notice.open = Notice.open.filter((n) => n !== this);
 	}
 }

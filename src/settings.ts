@@ -175,7 +175,7 @@ export class TwineSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Keep-open notice on mobile")
 			.setDesc(
-				"While an edit made on this phone or tablet is uploading, or failed to upload, show a notice asking to keep " +
+				"When uploading an edit made on this phone or tablet takes more than 3 s, or it failed to upload, show a notice asking to keep " +
 					"Obsidian open. The bar at the top of the screen shows the same state either way: orange for an edit " +
 					"not synced yet, blue while it uploads, red when the last sync failed. Twine also tries to sync when you " +
 					"leave the app, but iOS and Android may pause it before that finishes."

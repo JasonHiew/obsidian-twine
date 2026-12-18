@@ -1,6 +1,6 @@
 # 🧵 Twine
 
-> **This is a fork** of [EnGassa/obsidian-twine](https://github.com/EnGassa/obsidian-twine) with two additions, both off or unchanged by default:
+> **This is a fork** of [EnGassa/obsidian-twine](https://github.com/EnGassa/obsidian-twine) with these additions, each off or unchanged by default unless it says otherwise:
 >
 > - **Config folder sync.** Settings → Twine → Config folder → *Sync config folder* also syncs `.obsidian` (plugins, their settings, themes, snippets, hotkeys). Upstream Twine never sees that folder, because Obsidian's file index leaves it out. Exclusions are glob patterns, and `workspace.json`, `workspace-mobile.json` and `community-plugins.json` are excluded by default, so each device keeps its own list of enabled plugins: a plugin added on one device arrives on the others switched off. (Obsidian drops any plugin it cannot load from that list when it saves it, so syncing it lets one device switch plugins off on the others.) Twine's own plugin folder is never synced, whatever the patterns say: its `data.json` holds the bucket keys, the passphrase and per-device sync state. Each device installs and updates Twine itself. Install this fork on **every** device before turning it on anywhere: upstream Twine would try to download the config files through the file index and fail. Turn it on first on the device whose setup should win.
 > - **Notification level.** *All* (upstream), *Errors only* (no "synced N files" notices on mobile) or *None*. In every mode an error that repeats every pass (offline, bad keys) is shown once until a sync succeeds.
@@ -8,6 +8,10 @@
 > - **Line endings are not conflicts.** When two versions of a text file differ only in CRLF vs LF, the plain-LF version is kept on both sides instead of leaving a conflicted copy.
 > - **Setup codes.** Settings → Twine → *Copy setup code* puts the bucket settings and passphrase in one encrypted code; *Paste setup code* on the new device (or `twine-cli init` on a server) fills them in. See [Moving settings to a new device](#moving-settings-to-a-new-device).
 > - **Headless sync on a server.** `twine-cli.mjs` (in each release) syncs a plain folder with the same bucket from Node 20+, with no Obsidian, so a Linux server or an AI agent can read and edit the vault and changes reach every device directly. See [Running on a server](#running-on-a-server), and [docs/AGENTS.md](docs/AGENTS.md) for an AI agent running it.
+>
+> - **Mobile: sync on leaving, and a visible sync state.** When you switch away from Obsidian, Twine saves the open notes and starts a sync at once, instead of waiting for Obsidian's ~2 s save and the change delay. iOS and Android may still pause the app before that finishes, so a bar along the top of the screen shows where your edits are: **orange** while an edit on this device hasn't synced, **blue** while it uploads, **red** when the last sync failed; no bar means everything here is in the bucket. While your edits upload or a sync failed with edits left, a notice asks you to keep Obsidian open (*Keep-open notice on mobile* turns it off). On by default.
+> - **Conflicted copies are announced.** When an edit made on this device clashes with another device's and can't be merged, a notice names the note and the conflicted copy, at *All* and *Errors only*.
+> - **Automatic sync settings** (from [EnGassa/obsidian-twine#2](https://github.com/EnGassa/obsidian-twine/pull/2) by David Petkov): turn the schedule or file-change sync off, and set the file-change delay. Left empty, the delay is 0.5 s on mobile and 1.2 s on desktop (upstream's).
 >
 > Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): *Add beta plugin* → `JasonHiew/obsidian-twine`. It keeps the plugin id `twine`, so existing settings carry over.
 
@@ -270,7 +274,7 @@ Notes for an agent writing to the vault: write whole files (the CLI only syncs w
 
 - **Personal-use scope.** No billing, no multi-tenant support — it's a free tool for syncing your own vault to your own storage, not a product.
 - **No in-app version history browser yet.** Enable bucket versioning (e.g. R2 object versioning) at the storage-provider level as a safety net; a plugin-side history UI is a possible future addition.
-- **Mobile has no true background sync.** iOS/Android suspend or kill the app's JS when backgrounded — sync happens while the app is open/foregrounded (on open, on resume, on a timer, or via the manual "Sync now" command).
+- **Mobile has no true background sync.** iOS/Android suspend or kill the app's JS when backgrounded — sync happens while the app is open/foregrounded (on open, on resume, on a timer, or via the manual "Sync now" command). Twine starts a sync the moment you leave the app, but a plugin can't keep iOS Obsidian running until it finishes. If you leave while the bar at the top is orange or blue and another device then edits the same lines, the next sync keeps that device's version in the note and yours as a `(conflicted copy …)`. Wait for the bar to go away before switching apps after an edit you care about.
 - **Whole-file transfer only** — no delta/chunked sync. Fine at personal vault scale; not optimized for very large binary attachments.
 
 ## License

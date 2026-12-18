@@ -25,7 +25,19 @@ export interface TwineSettings {
 	 */
 	importedRecoveryKey: string;
 	deviceName: string;
+	/** Run periodic sync checks while Obsidian is open (engassa/obsidian-twine#2). */
+	automaticSyncEnabled: boolean;
 	syncIntervalSeconds: number;
+	/** Run a debounced sync after vault file events (engassa/obsidian-twine#2). */
+	fileChangeSyncEnabled: boolean;
+	/** Quiet period after the last file event before syncing. null means the
+	 * platform default: shorter on mobile, where the app can be left at any
+	 * moment (see defaultDebounceSeconds). */
+	fileChangeDebounceSeconds: number | null;
+	/** On mobile, show a notice while this device's edits are uploading or
+	 * failed to upload, asking to keep Obsidian open. The coloured bar at the
+	 * top of the screen shows either way. */
+	mobileSyncNotice: boolean;
 	lastSyncedAt: number | null;
 	/** Also sync the vault's config folder (usually .obsidian): plugins, their
 	 * settings, themes, snippets, hotkeys. Off by default: every device syncing
@@ -53,9 +65,25 @@ export const DEFAULT_SETTINGS: TwineSettings = {
 	passphrase: "",
 	importedRecoveryKey: "",
 	deviceName: "",
+	automaticSyncEnabled: true,
 	syncIntervalSeconds: 20,
+	fileChangeSyncEnabled: true,
+	fileChangeDebounceSeconds: null,
+	mobileSyncNotice: true,
 	lastSyncedAt: null,
 	syncConfigFolder: false,
 	configExcludePatterns: DEFAULT_CONFIG_EXCLUDES,
 	notificationLevel: "all",
 };
+
+/** File-change debounce when the setting is empty. Desktop keeps the old
+ * 1.2 s; mobile waits less, since an edit still waiting when the app is left
+ * stays on the phone until it is opened again. */
+export function defaultDebounceSeconds(isMobile: boolean): number {
+	return isMobile ? 0.5 : 1.2;
+}
+
+export function effectiveDebounceMs(settings: Pick<TwineSettings, "fileChangeDebounceSeconds">, isMobile: boolean): number {
+	const seconds = settings.fileChangeDebounceSeconds ?? defaultDebounceSeconds(isMobile);
+	return Math.round(seconds * 1000);
+}

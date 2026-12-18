@@ -15,8 +15,19 @@ export class Plugin {
 export class Notice {
 	/** Every notice shown, for tests asserting on notification behaviour. */
 	static shown: string[] = [];
-	constructor(message?: string) {
+	/** Notices still on screen (not hidden). */
+	static open: Notice[] = [];
+	constructor(public message?: string, public duration?: number) {
 		Notice.shown.push(String(message));
+		Notice.open.push(this);
+	}
+	setMessage(message: string): this {
+		this.message = message;
+		Notice.shown.push(message);
+		return this;
+	}
+	hide(): void {
+		Notice.open = Notice.open.filter((n) => n !== this);
 	}
 }
 
@@ -49,6 +60,10 @@ export class Modal {
 export class App {}
 export class Vault {}
 export class TFile {}
+export class TAbstractFile {}
+export class MarkdownView {
+	save = vi.fn(async () => {});
+}
 
 export const requestUrl = vi.fn();
 

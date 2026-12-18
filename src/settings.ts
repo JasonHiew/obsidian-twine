@@ -1,7 +1,7 @@
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
 import type TwinePlugin from "../main";
 import { deriveKeys, exportRecoveryKey, importRecoveryKey } from "./crypto/crypto";
-import { NotificationLevel } from "./settings-schema";
+import { defaultDebounceSeconds, NotificationLevel } from "./settings-schema";
 import { PassphraseMismatchError } from "./store/sync-meta";
 import { splitEndpointAndBucket } from "./util/endpoint";
 import { createSetupCode, generateSetupPassword, payloadFromSettings } from "./setup-code/setup-code";
@@ -111,9 +111,23 @@ export class TwineSettingTab extends PluginSettingTab {
 				})
 			);
 
+		// Automatic sync settings: from engassa/obsidian-twine#2 by David Petkov,
+		// with the debounce left empty for a per-platform default.
+		new Setting(containerEl).setName("Automatic sync").setHeading();
+
+		new Setting(containerEl)
+			.setName("Sync on a schedule")
+			.setDesc("Periodically check for changes while Obsidian is open.")
+			.addToggle((toggle) =>
+				toggle.setValue(settings.automaticSyncEnabled).onChange(async (value) => {
+					settings.automaticSyncEnabled = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
 		new Setting(containerEl)
 			.setName("Sync interval (seconds)")
-			.setDesc("How often to sync while the app is open, in addition to syncing on every file change.")
+			.setDesc("How often the scheduled check runs while the app is open.")
 			.addText((text) =>
 				text.setValue(String(settings.syncIntervalSeconds)).onChange(async (value) => {
 					const n = Number(value);
@@ -125,10 +139,60 @@ export class TwineSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
+			.setName("Sync on file changes")
+			.setDesc("Start a sync after vault files are created, modified, deleted, or renamed.")
+			.addToggle((toggle) =>
+				toggle.setValue(settings.fileChangeSyncEnabled).onChange(async (value) => {
+					settings.fileChangeSyncEnabled = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("File-change delay (seconds)")
+			.setDesc(
+				`Wait this long after the last file change before syncing. Leave empty for the default: ` +
+					`${defaultDebounceSeconds(true)} s on mobile, ${defaultDebounceSeconds(false)} s on desktop.`
+			)
+			.addText((text) =>
+				text
+					.setPlaceholder(String(defaultDebounceSeconds(Platform.isMobile)))
+					.setValue(settings.fileChangeDebounceSeconds === null ? "" : String(settings.fileChangeDebounceSeconds))
+					.onChange(async (value) => {
+						if (value.trim() === "") {
+							settings.fileChangeDebounceSeconds = null;
+							await this.plugin.saveSettings();
+							return;
+						}
+						const n = Number(value);
+						if (Number.isFinite(n) && n >= 0.1) {
+							settings.fileChangeDebounceSeconds = n;
+							await this.plugin.saveSettings();
+						}
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Keep-open notice on mobile")
+			.setDesc(
+				"While an edit made on this phone or tablet is uploading, or failed to upload, show a notice asking to keep " +
+					"Obsidian open. The bar at the top of the screen shows the same state either way: orange for an edit " +
+					"not synced yet, blue while it uploads, red when the last sync failed. Twine also tries to sync when you " +
+					"leave the app, but iOS and Android may pause it before that finishes."
+			)
+			.addToggle((toggle) =>
+				toggle.setValue(settings.mobileSyncNotice).onChange(async (value) => {
+					settings.mobileSyncNotice = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
 			.setName("Notifications")
 			.setDesc(
 				"Which sync notices to show. Errors only hides the \"synced N files\" notices on mobile. " +
-					"None hides every sync notice; the status bar on desktop still shows the sync state. " +
+					"A conflicted copy is announced at All and Errors only. None hides every sync notice; the status bar on desktop " +
+					"and the bar on mobile still show the sync state. " +
 					"The same error is shown once until a sync succeeds again."
 			)
 			.addDropdown((dropdown) =>

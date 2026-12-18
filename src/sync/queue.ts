@@ -8,36 +8,51 @@ export class SyncQueue {
 	// renderer context (unlike Node's global setTimeout, which @types/node's
 	// ambient declarations otherwise pull in here as NodeJS.Timeout).
 	private timer: number | undefined;
-	private pending = false;
+	/** "debounced": an event landed mid-pass, run again after the debounce.
+	 * "now": triggerNow() landed mid-pass (leaving the app, Sync now), run
+	 * again as soon as the current pass ends, without waiting. */
+	private pending: "none" | "debounced" | "now" = "none";
 	private running = false;
 
 	constructor(
-		private readonly debounceMs: number,
+		// Mutable so the debounce setting applies without a reload (from
+		// engassa/obsidian-twine#2 by David Petkov).
+		private debounceMs: number,
 		private readonly runSyncPass: () => Promise<void>
 	) {}
+
+	setDebounceMs(debounceMs: number): void {
+		this.debounceMs = debounceMs;
+	}
+
+	get isRunning(): boolean {
+		return this.running;
+	}
 
 	/** Call on any event that should eventually trigger a sync pass. */
 	schedule(): void {
 		if (this.timer !== undefined) window.clearTimeout(this.timer);
-		this.timer = window.setTimeout(() => void this.trigger(), this.debounceMs);
+		this.timer = window.setTimeout(() => void this.trigger("debounced"), this.debounceMs);
 	}
 
-	/** Runs a sync pass immediately (e.g. manual "Sync now" command). */
+	/** Runs a sync pass immediately (e.g. manual "Sync now" command). When a
+	 * pass is already running, the next one starts the moment it ends: the
+	 * running pass may have listed the vault before the edit this call is for. */
 	async triggerNow(): Promise<void> {
 		if (this.timer !== undefined) {
 			window.clearTimeout(this.timer);
 			this.timer = undefined;
 		}
-		await this.trigger();
+		await this.trigger("now");
 	}
 
-	private async trigger(): Promise<void> {
+	private async trigger(kind: "debounced" | "now"): Promise<void> {
 		this.timer = undefined;
 
 		if (this.running) {
 			// A pass is already in flight; remember to run again right after,
 			// so edits that land mid-pass aren't lost until the next debounce.
-			this.pending = true;
+			if (kind === "now" || this.pending === "none") this.pending = kind;
 			return;
 		}
 
@@ -46,14 +61,16 @@ export class SyncQueue {
 			await this.runSyncPass();
 		} finally {
 			this.running = false;
-			if (this.pending) {
-				this.pending = false;
-				this.schedule();
-			}
+			const next = this.pending;
+			this.pending = "none";
+			if (next === "now") void this.trigger("now");
+			else if (next === "debounced") this.schedule();
 		}
 	}
 
 	dispose(): void {
 		if (this.timer !== undefined) window.clearTimeout(this.timer);
+		this.timer = undefined;
+		this.pending = "none";
 	}
 }

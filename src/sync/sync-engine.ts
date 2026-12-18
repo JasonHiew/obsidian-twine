@@ -30,6 +30,15 @@ export interface SyncEngineContext {
 export interface SyncPassResult {
 	plan: SyncPlanEntry[];
 	errors: { path: string; error: unknown }[];
+	/** Notes this device changed that changed in the bucket too and could not
+	 * be merged: the bucket's version is now at `path`, this device's at
+	 * `copyPath`. Only copies this pass wrote, not ones already there. */
+	conflictCopies: { path: string; copyPath: string }[];
+}
+
+/** One pass's context: the caller's, plus what the pass reports back. */
+interface PassContext extends SyncEngineContext {
+	conflictCopies: { path: string; copyPath: string }[];
 }
 
 /** Builds fresh local file states, rehashing only files whose mtime/size changed
@@ -85,7 +94,8 @@ async function computeRemoteStates(ctx: SyncEngineContext): Promise<RemoteFileSt
 	}));
 }
 
-export async function runSyncPass(ctx: SyncEngineContext): Promise<SyncPassResult> {
+export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPassResult> {
+	const ctx: PassContext = { ...callerCtx, conflictCopies: [] };
 	const [localStates, remoteStates] = await Promise.all([
 		computeLocalStates(ctx),
 		computeRemoteStates(ctx),
@@ -123,7 +133,7 @@ export async function runSyncPass(ctx: SyncEngineContext): Promise<SyncPassResul
 		}
 	}
 
-	return { plan, errors };
+	return { plan, errors, conflictCopies: ctx.conflictCopies };
 }
 
 /**
@@ -166,7 +176,7 @@ function reconcileNoopManifest(manifest: SyncManifest, entry: SyncPlanEntry): bo
 	return false;
 }
 
-async function applyEntry(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
+async function applyEntry(ctx: PassContext, entry: SyncPlanEntry): Promise<void> {
 	switch (entry.action) {
 		case "uploadLocal":
 			return applyUploadLocal(ctx, entry);
@@ -228,7 +238,7 @@ async function applyDownloadRemote(ctx: SyncEngineContext, entry: SyncPlanEntry)
 	await ctx.baseCache?.set(entry.path, result.plaintext);
 }
 
-async function applyConflict(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
+async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<void> {
 	const remoteResult = await ctx.remote.get(entry.path);
 	const localBytes = await ctx.vault.readFile(entry.path);
 
@@ -297,12 +307,16 @@ async function applyConflict(ctx: SyncEngineContext, entry: SyncPlanEntry): Prom
 	await preserveConflict(ctx, entry, localBytes, remoteResult);
 }
 
-async function preserveConflict(ctx: SyncEngineContext, entry: SyncPlanEntry, localBytes: Uint8Array, remoteResult: { plaintext: Uint8Array; etag: string; contentHash: string }): Promise<void> {
+async function preserveConflict(ctx: PassContext, entry: SyncPlanEntry, localBytes: Uint8Array, remoteResult: { plaintext: Uint8Array; etag: string; contentHash: string }): Promise<void> {
 	const resolution = resolveConflict(entry, ctx.deviceName);
 	// The remote object remains canonical. Preserve the local divergent content
 	// at a collision-proof path, then replace the local original with remote's.
 	const copy = await allocateConflictCopy(ctx, resolution.conflictCopyPath, localBytes);
-	if (!copy.reused) await ctx.vault.writeFile(copy.path, localBytes);
+	if (!copy.reused) {
+		await ctx.vault.writeFile(copy.path, localBytes);
+		ctx.conflictCopies.push({ path: entry.path, copyPath: copy.path });
+		ctx.log?.(`Conflict on ${entry.path}: kept the bucket's version, this device's version is now ${copy.path}`);
+	}
 	await ctx.vault.writeFile(entry.path, remoteResult.plaintext);
 	// Real mtime the vault just assigned — see applyDownloadRemote's comment
 	// and BACKLOG.md #8.

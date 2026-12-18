@@ -18,6 +18,9 @@ describe("TwinePlugin target scoping", () => {
 	beforeEach(() => {
 		// Mock globals for Obsidian's browser environment
 		(globalThis as unknown as Record<string, unknown>).window = globalThis;
+		// pagehide is listened for on window (Node has no window events).
+		(globalThis as unknown as Record<string, unknown>).addEventListener = vi.fn();
+		(globalThis as unknown as Record<string, unknown>).removeEventListener = vi.fn();
 		(globalThis as unknown as Record<string, unknown>).activeDocument = {
 			visibilityState: "visible",
 			addEventListener: vi.fn(),
@@ -29,6 +32,7 @@ describe("TwinePlugin target scoping", () => {
 		plugin.app = {
 			workspace: {
 				onLayoutReady: vi.fn(),
+				on: vi.fn(),
 			} as unknown as App["workspace"],
 			vault: {
 				on: vi.fn(),
@@ -45,7 +49,11 @@ describe("TwinePlugin target scoping", () => {
 				saltBase64: "test-salt",
 				importedRecoveryKey: "",
 				deviceName: "test-device",
+				automaticSyncEnabled: true,
 				syncIntervalSeconds: 10,
+				fileChangeSyncEnabled: true,
+				fileChangeDebounceSeconds: null,
+				mobileSyncNotice: true,
 				lastSyncedAt: null,
 				syncConfigFolder: false,
 				configExcludePatterns: "",

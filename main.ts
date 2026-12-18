@@ -1,9 +1,9 @@
-import { Notice, Platform, Plugin } from "obsidian";
+import { MarkdownView, Notice, Platform, Plugin } from "obsidian";
 import { deriveKeys, DerivedKeys, importRecoveryKey, keyedContentHash } from "./src/crypto/crypto";
 import { ObsidianVaultAdapter } from "./src/obsidian-vault-adapter";
 import { obsidianFetcher } from "./src/store/obsidian-fetcher";
 import { TwineSettingTab } from "./src/settings";
-import { DEFAULT_SETTINGS, TwineSettings } from "./src/settings-schema";
+import { DEFAULT_SETTINGS, effectiveDebounceMs, TwineSettings } from "./src/settings-schema";
 import { RemoteMetaCache } from "./src/store/remote-meta-cache";
 import { listObjects, S3Config } from "./src/store/s3-client";
 import { S3RemoteAdapter } from "./src/store/s3-remote-adapter";
@@ -13,7 +13,9 @@ import { SyncQueue } from "./src/sync/queue";
 import { runSyncPass } from "./src/sync/sync-engine";
 import { BaseContentCache, SerializedBaseCache } from "./src/sync/base-cache";
 import { ConfigSyncScope } from "./src/sync/config-scope";
-import { registerSyncTriggers } from "./src/triggers/triggers";
+import { registerSyncTriggers, SyncTriggerController, SyncTriggerSettings } from "./src/triggers/triggers";
+import { SyncDisplayState, SyncStateTracker } from "./src/triggers/sync-state";
+import { normalizePath } from "./src/util/path";
 import { SetupPayload } from "./src/setup-code/setup-code";
 
 interface PluginData {
@@ -32,6 +34,12 @@ export default class TwinePlugin extends Plugin {
 	 * foreground interval — see BACKLOG.md #6. */
 	private remoteMetaCache!: RemoteMetaCache;
 	private queue?: SyncQueue;
+	private triggerController?: SyncTriggerController;
+	/** Whether this device has edits the bucket doesn't have yet; drives the
+	 * mobile bar and keep-open notice (addStatusBarItem shows nothing there). */
+	private syncState = new SyncStateTracker(() => this.renderSyncState());
+	private keepOpenNotice?: Notice;
+	private renderedState?: SyncDisplayState;
 	private baseCache?: BaseContentCache;
 	private baseCacheTarget?: string;
 	private persistedBaseCache?: SerializedBaseCache;
@@ -60,16 +68,47 @@ export default class TwinePlugin extends Plugin {
 			callback: () => void this.queue?.triggerNow(),
 		});
 
-		this.queue = new SyncQueue(1_200, () => this.runPass());
-		registerSyncTriggers(this, this.app, this.queue, this.settings.syncIntervalSeconds * 1000);
+		this.queue = new SyncQueue(effectiveDebounceMs(this.settings, Platform.isMobile), () => this.runPass());
+		this.triggerController = registerSyncTriggers(this, this.app, this.queue, this.getTriggerSettings(), {
+			onLocalChange: (path) => {
+				// Unconfigured, nothing will ever sync it: don't show it as pending.
+				if (this.isConfigured()) this.syncState.noteLocalChange(path === undefined ? undefined : normalizePath(path));
+			},
+			beforeLeave: () => this.saveOpenEditors(),
+		});
 	}
 
 	onunload(): void {
 		this.queue?.dispose();
+		this.keepOpenNotice?.hide();
+		this.keepOpenNotice = undefined;
+		this.setBodyState(undefined);
 	}
 
 	async saveSettings(): Promise<void> {
 		await this.persist();
+		this.queue?.setDebounceMs(effectiveDebounceMs(this.settings, Platform.isMobile));
+		this.triggerController?.update(this.getTriggerSettings());
+		this.renderSyncState(true);
+	}
+
+	private getTriggerSettings(): SyncTriggerSettings {
+		return {
+			automaticSyncEnabled: this.settings.automaticSyncEnabled,
+			intervalMs: this.settings.syncIntervalSeconds * 1000,
+			fileChangeSyncEnabled: this.settings.fileChangeSyncEnabled,
+		};
+	}
+
+	/** Obsidian saves an editor about 2 s after typing stops. When the app is
+	 * left sooner, save now so the pass started on leaving includes the edit. */
+	private async saveOpenEditors(): Promise<void> {
+		const saves = this.app.workspace
+			.getLeavesOfType("markdown")
+			.map((leaf) => leaf.view)
+			.filter((view): view is MarkdownView => view instanceof MarkdownView)
+			.map((view) => view.save());
+		await Promise.allSettled(saves);
 	}
 
 	private async loadSettingsAndManifest(): Promise<void> {
@@ -254,6 +293,41 @@ export default class TwinePlugin extends Plugin {
 		return keys;
 	}
 
+	/**
+	 * Shows the sync state where a phone user can see it: a class on body
+	 * that styles.css turns into a coloured bar at the top of the screen
+	 * (mobile only), and, while this device's edits are uploading or failed
+	 * to upload, a notice asking to keep Obsidian open. iOS pauses the app
+	 * soon after it is left, so an edit still pending then waits until the
+	 * app is opened again, and may come back as a conflicted copy if another
+	 * device changed the same lines meanwhile.
+	 */
+	private renderSyncState(force = false): void {
+		const state = this.syncState.state;
+		if (!force && state === this.renderedState) return;
+		this.renderedState = state;
+		this.setBodyState(state);
+
+		const wantNotice = Platform.isMobile && this.settings?.mobileSyncNotice && (state === "syncing" || (state === "error" && this.syncState.hasUnsyncedChanges));
+		if (!wantNotice) {
+			this.keepOpenNotice?.hide();
+			this.keepOpenNotice = undefined;
+			return;
+		}
+		const message =
+			state === "syncing"
+				? "🧵 Twine: syncing your edits, keep Obsidian open."
+				: "🧵 Twine: your edits haven't synced yet. Keep Obsidian open while it retries.";
+		if (this.keepOpenNotice) this.keepOpenNotice.setMessage(message);
+		else this.keepOpenNotice = new Notice(message, 0);
+	}
+
+	private setBodyState(state: SyncDisplayState | undefined): void {
+		const body = globalThis.document?.body;
+		if (!body) return;
+		for (const s of ["pending", "syncing", "error"] as const) body.toggleClass(`twine-sync-${s}`, s === state);
+	}
+
 	private updateStatusBar(state: "idle" | "syncing" | "error", detail?: string): void {
 		if (!this.statusBarItem) return;
 		const label = { idle: "Sync: idle", syncing: "Sync: syncing…", error: "Sync: error" }[state];
@@ -264,6 +338,8 @@ export default class TwinePlugin extends Plugin {
 		if (!this.isConfigured()) return;
 
 		this.updateStatusBar("syncing");
+		this.syncState.passStarted();
+		let clean = false;
 		try {
 			const keys = await this.getKeys();
 			const s3Config = this.getS3Config();
@@ -274,7 +350,11 @@ export default class TwinePlugin extends Plugin {
 				this.settings.configExcludePatterns,
 				this.manifest.id
 			);
-			const vault = new ObsidianVaultAdapter(this.app, configScope);
+			const vault = new ObsidianVaultAdapter(this.app, configScope, (path) => {
+				// Creating a note can create its folders too: those events are ours.
+				const parts = path.split("/");
+				for (let i = 1; i <= parts.length; i++) this.syncState.noteOwnWrite(parts.slice(0, i).join("/"));
+			});
 
 			const result = await runSyncPass({
 				vault,
@@ -290,6 +370,9 @@ export default class TwinePlugin extends Plugin {
 
 			this.settings.lastSyncedAt = Date.now();
 			await this.persist();
+
+			for (const conflict of result.conflictCopies) this.notifyConflict(conflict.path, conflict.copyPath);
+			clean = result.errors.length === 0;
 
 			if (result.errors.length > 0) {
 				this.updateStatusBar("error", `${result.errors.length} file(s) failed`);
@@ -316,6 +399,8 @@ export default class TwinePlugin extends Plugin {
 				console.error("[twine] sync pass failed", error);
 				this.notifyError(`failed:${String(error)}`, `Twine failed: ${String(error)}`);
 			}
+		} finally {
+			this.syncState.passFinished(clean);
 		}
 	}
 
@@ -329,6 +414,17 @@ export default class TwinePlugin extends Plugin {
 		if (key === this.lastErrorKey) return;
 		this.lastErrorKey = key;
 		new Notice(message);
+	}
+
+	/** A conflicted copy means an edit made here is no longer in the note
+	 * itself, so it is shown at the errors-only level too, until tapped. */
+	private notifyConflict(path: string, copyPath: string): void {
+		if (this.settings.notificationLevel === "none") return;
+		const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+		new Notice(
+			`🧵 Twine: "${name(path)}" changed on another device too. This device's version is kept as "${name(copyPath)}".`,
+			0
+		);
 	}
 
 	private notifySuccess(message: string): void {

@@ -7,7 +7,10 @@ export class ObsidianVaultAdapter implements VaultAdapter {
 	/** Without a scope, the config folder is never synced (upstream behaviour). */
 	constructor(
 		private readonly app: App,
-		private readonly configScope?: ConfigSyncScope
+		private readonly configScope?: ConfigSyncScope,
+		/** Told before each write or delete, so the vault events the sync pass
+		 * causes itself aren't shown as edits made on this device. */
+		private readonly onOwnWrite?: (path: string) => void
 	) {}
 
 	private get vault(): Vault {
@@ -85,6 +88,7 @@ export class ObsidianVaultAdapter implements VaultAdapter {
 
 	async writeFile(path: string, data: Uint8Array): Promise<void> {
 		const normalized = normalizePath(path);
+		this.onOwnWrite?.(normalized);
 		if (this.isConfigPath(normalized)) {
 			if (!this.shouldSync(normalized)) throw new Error(`Config path is outside the sync scope: ${path}`);
 			await this.ensureConfigParentFolders(normalized);
@@ -104,6 +108,7 @@ export class ObsidianVaultAdapter implements VaultAdapter {
 
 	async deleteFile(path: string): Promise<void> {
 		const normalized = normalizePath(path);
+		this.onOwnWrite?.(normalized);
 		if (this.isConfigPath(normalized)) {
 			if (!this.shouldSync(normalized)) return;
 			// Into the vault's .trash folder rather than gone for good, so a

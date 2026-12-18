@@ -444,3 +444,29 @@ describe("conflict keeps the remote version canonical", () => {
 		expect(entry?.mtime).toBe((await vaultA.stat("note.md")).mtime);
 	});
 });
+
+describe("conflict copy reporting", () => {
+	it("names the note and its new conflicted copy in the pass result", async () => {
+		const remote = new InMemoryRemote(); const vault = new InMemoryVault(); const manifest = new SyncManifest();
+		vault.seed("Daily/note.md", "base\n", 1);
+		await runSyncPass(makeCtx(vault, remote, manifest, "iphone"));
+		vault.seed("Daily/note.md", "phone edit\n", 2);
+		await remote.seed("Daily/note.md", "laptop edit\n", new Date(2_000_000).toISOString());
+		const log = vi.fn();
+		const result = await runSyncPass({ ...makeCtx(vault, remote, manifest, "iphone"), log });
+		expect(result.conflictCopies).toHaveLength(1);
+		const [conflict] = result.conflictCopies;
+		expect(conflict.path).toBe("Daily/note.md");
+		expect(conflict.copyPath).toMatch(/^Daily\/note \(conflicted copy iphone .*\)\.md$/);
+		expect(vault.readText(conflict.copyPath)).toBe("phone edit\n");
+		expect(log).toHaveBeenCalledWith(expect.stringContaining(conflict.copyPath));
+	});
+
+	it("reports nothing when the edits merge", async () => {
+		const remote = new InMemoryRemote(); const vault = new InMemoryVault(); const manifest = new SyncManifest(); const cache = await makeCache();
+		vault.seed("note.md", "a\nb\nc\nd\n", 1); await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		await remote.seed("note.md", "a\nb\nC\nd\n", new Date(2_000_000).toISOString()); vault.seed("note.md", "A\nb\nc\nd\n", 3);
+		const result = await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		expect(result.conflictCopies).toEqual([]);
+	});
+});

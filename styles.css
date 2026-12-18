@@ -1,0 +1,43 @@
+/*
+ * Twine's sync state on mobile, where the status bar isn't shown: a bar along
+ * the top edge, over the phone's status bar area. main.ts sets the class.
+ *   twine-sync-pending  orange  an edit on this device hasn't synced yet
+ *   twine-sync-syncing  blue    this device's edits are uploading
+ *   twine-sync-error    red     the last sync failed
+ */
+body.is-mobile.twine-sync-pending::before,
+body.is-mobile.twine-sync-syncing::before,
+body.is-mobile.twine-sync-error::before {
+	content: "";
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: calc(env(safe-area-inset-top, 0px) + 4px);
+	z-index: var(--layer-notice, 1000);
+	pointer-events: none;
+	opacity: 0.85;
+}
+
+body.is-mobile.twine-sync-pending::before {
+	background-color: var(--color-orange, #e9973f);
+}
+
+body.is-mobile.twine-sync-syncing::before {
+	background-color: var(--color-blue, #086ddd);
+	animation: twine-sync-pulse 1.2s ease-in-out infinite;
+}
+
+body.is-mobile.twine-sync-error::before {
+	background-color: var(--color-red, #e93147);
+}
+
+@keyframes twine-sync-pulse {
+	0%,
+	100% {
+		opacity: 0.85;
+	}
+	50% {
+		opacity: 0.4;
+	}
+}

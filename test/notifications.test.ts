@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { App, Notice, PluginManifest } from "obsidian";
+import { App, Notice, Platform, PluginManifest } from "obsidian";
 import TwinePlugin from "../main";
 import { DEFAULT_SETTINGS, NotificationLevel } from "../src/settings-schema";
 
@@ -55,5 +55,77 @@ describe("sync notifications", () => {
 	it("defaults to upstream behaviour", () => {
 		expect(DEFAULT_SETTINGS.notificationLevel).toBe("all");
 		expect(DEFAULT_SETTINGS.syncConfigFolder).toBe(false);
+	});
+});
+
+describe("conflict and keep-open notices", () => {
+	type Indicator = {
+		notifyConflict(path: string, copyPath: string): void;
+		syncState: import("../src/triggers/sync-state").SyncStateTracker;
+	};
+	const open = () => (Notice as unknown as { open: { message: string; duration?: number }[] }).open;
+
+	beforeEach(() => {
+		shown().length = 0;
+		open().length = 0;
+		Platform.isMobile = false;
+	});
+
+	it("names the note and its copy at the errors-only level, and stays until tapped", () => {
+		const p = plugin("errors") as unknown as Indicator;
+		p.notifyConflict("Daily/2026-12-18.md", "Daily/2026-12-18 (conflicted copy iphone 2026-12-18 101500 abcd1234).md");
+		expect(shown()).toEqual([
+			'🧵 Twine: "2026-12-18.md" changed on another device too. This device\'s version is kept as "2026-12-18 (conflicted copy iphone 2026-12-18 101500 abcd1234).md".',
+		]);
+		expect(open()[0].duration).toBe(0);
+	});
+
+	it("shows no conflict notice at level none", () => {
+		const p = plugin("none") as unknown as Indicator;
+		p.notifyConflict("a.md", "a (conflicted copy).md");
+		expect(shown()).toEqual([]);
+	});
+
+	it("on mobile, shows a keep-open notice while edits upload and hides it once synced", () => {
+		Platform.isMobile = true;
+		const p = plugin("errors") as unknown as Indicator;
+		p.syncState.noteLocalChange("a.md");
+		expect(open()).toEqual([]); // typing: the bar only, no notice
+		p.syncState.passStarted();
+		expect(open().map((n) => n.message)).toEqual(["🧵 Twine: syncing your edits, keep Obsidian open."]);
+		p.syncState.passFinished(true);
+		expect(open()).toEqual([]);
+	});
+
+	it("on mobile, keeps the notice up after a failed pass with edits left", () => {
+		Platform.isMobile = true;
+		const p = plugin("all") as unknown as Indicator;
+		p.syncState.noteLocalChange("a.md");
+		p.syncState.passStarted();
+		p.syncState.passFinished(false);
+		expect(open().map((n) => n.message)).toEqual(["🧵 Twine: your edits haven't synced yet. Keep Obsidian open while it retries."]);
+	});
+
+	it("shows no keep-open notice on desktop, or when turned off", () => {
+		const desktop = plugin("all") as unknown as Indicator;
+		desktop.syncState.noteLocalChange("a.md");
+		desktop.syncState.passStarted();
+		expect(open()).toEqual([]);
+
+		Platform.isMobile = true;
+		const off = plugin("all") as unknown as Indicator & { settings: { mobileSyncNotice: boolean } };
+		off.settings.mobileSyncNotice = false;
+		off.syncState.noteLocalChange("a.md");
+		off.syncState.passStarted();
+		expect(open()).toEqual([]);
+	});
+});
+
+describe("debounce defaults", () => {
+	it("waits less on mobile unless set", async () => {
+		const { effectiveDebounceMs } = await import("../src/settings-schema");
+		expect(effectiveDebounceMs({ fileChangeDebounceSeconds: null }, true)).toBe(500);
+		expect(effectiveDebounceMs({ fileChangeDebounceSeconds: null }, false)).toBe(1_200);
+		expect(effectiveDebounceMs({ fileChangeDebounceSeconds: 2 }, true)).toBe(2_000);
 	});
 });

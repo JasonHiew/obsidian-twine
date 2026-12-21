@@ -35,6 +35,10 @@ export interface RemoteObjectMeta {
 	lastModified: string;
 	/** Plaintext content hash, carried as object metadata so it survives encryption. */
 	contentHash: string;
+	/** Source file modification time (ms since epoch), carried as encrypted object
+	 * metadata. Undefined for objects written before mtime preservation or by older
+	 * clients. */
+	mtime?: number;
 	/** True if this object predates the keyed content-hash migration (BACKLOG.md #2). */
 	hashIsLegacy?: boolean;
 }
@@ -43,11 +47,15 @@ export interface RemoteGetResult {
 	plaintext: Uint8Array;
 	etag: string;
 	contentHash: string;
+	/** Source file modification time (ms since epoch), if stored on the object. */
+	mtime?: number;
 }
 
 export interface RemotePutOptions {
 	ifMatch?: string;
 	ifNoneMatch?: "*";
+	/** Source file modification time (ms since epoch) to preserve on other devices. */
+	mtime?: number;
 }
 
 export interface RemoteAdapter {

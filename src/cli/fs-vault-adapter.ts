@@ -69,7 +69,7 @@ export class FsVaultAdapter implements VaultAdapter {
 		return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 	}
 
-	async writeFile(path: string, data: Uint8Array): Promise<void> {
+	async writeFile(path: string, data: Uint8Array, mtime?: number): Promise<void> {
 		const normalized = normalizePath(path);
 		if (!this.shouldSync(normalized)) throw new Error(`Path is outside the sync scope: ${path}`);
 		const target = this.toAbsolute(normalized);
@@ -84,6 +84,7 @@ export class FsVaultAdapter implements VaultAdapter {
 			await fs.rm(temp, { force: true });
 			throw e;
 		}
+		if (mtime !== undefined) await fs.utimes(target, mtime / 1000, mtime / 1000);
 	}
 
 	async deleteFile(path: string): Promise<void> {

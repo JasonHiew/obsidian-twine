@@ -6,6 +6,8 @@ Instructions for an AI agent with shell access on a headless Linux machine that 
 
 Twine syncs an Obsidian vault through an S3-compatible bucket (often Cloudflare R2) that the user owns. Everything is encrypted on each device before upload. The bucket only holds ciphertext. The user's phone and computers run the Twine plugin in Obsidian. You run `twine-cli.mjs`, the same sync engine as a Node script, so this machine becomes one more device. A note you write here reaches the user's phone directly, and the phone's edits reach you.
 
+File modification times are preserved across devices: each bucket object stores the source file's mtime as encrypted metadata, downloads write it to the local file, and matching-content noop entries on older devices restore it retroactively. Bucket objects without mtime metadata (written before this feature or by older clients) simply fall back to the previous behavior.
+
 Throughout this file:
 
 ```sh

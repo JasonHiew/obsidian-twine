@@ -33,7 +33,14 @@ export class InMemoryVault implements VaultAdapter {
 	}
 
 	async writeFile(path: string, data: Uint8Array, mtime?: number): Promise<void> {
-		this.files.set(path, { data, mtime: mtime ?? this.clock++ });
+		if (mtime !== undefined) {
+			// Keep future implicit writes strictly newer than any restored mtime,
+			// so they can never collide with a manifest mtime from another device.
+			this.clock = Math.max(this.clock, Math.floor(mtime) + 1);
+			this.files.set(path, { data, mtime });
+		} else {
+			this.files.set(path, { data, mtime: this.clock++ });
+		}
 	}
 
 	async deleteFile(path: string): Promise<void> {
@@ -71,6 +78,7 @@ interface RemoteRecord {
 	etag: string;
 	contentHash: string;
 	lastModified: string;
+	mtime?: number;
 }
 
 /** In-memory stand-in for the encrypted S3 bucket. No actual encryption here —
@@ -91,13 +99,14 @@ export class InMemoryRemote implements RemoteAdapter {
 			etag: rec.etag,
 			lastModified: rec.lastModified,
 			contentHash: rec.contentHash,
+			mtime: rec.mtime,
 		}));
 	}
 
 	async get(path: string): Promise<RemoteGetResult> {
 		const rec = this.objects.get(path);
 		if (!rec) throw new Error(`Not found: ${path}`);
-		return { plaintext: rec.plaintext, etag: rec.etag, contentHash: rec.contentHash };
+		return { plaintext: rec.plaintext, etag: rec.etag, contentHash: rec.contentHash, mtime: rec.mtime };
 	}
 
 	async put(path: string, plaintext: Uint8Array, options: RemotePutOptions = {}): Promise<{ etag: string }> {
@@ -113,7 +122,7 @@ export class InMemoryRemote implements RemoteAdapter {
 		const etag = `etag-${++this.etagCounter}`;
 		const contentHash = await sha256Hex(plaintext);
 		const lastModified = new Date(this.clock++).toISOString();
-		this.objects.set(path, { plaintext, etag, contentHash, lastModified });
+		this.objects.set(path, { plaintext, etag, contentHash, lastModified, mtime: options.mtime });
 		return { etag };
 	}
 
@@ -126,11 +135,11 @@ export class InMemoryRemote implements RemoteAdapter {
 	}
 
 	/** Test helper: seed remote state directly, bypassing conditional-write checks. */
-	async seed(path: string, text: string, lastModified: string): Promise<void> {
+	async seed(path: string, text: string, lastModified: string, mtime?: number): Promise<void> {
 		const plaintext = new TextEncoder().encode(text);
 		const etag = `etag-${++this.etagCounter}`;
 		const contentHash = await sha256Hex(plaintext);
-		this.objects.set(path, { plaintext, etag, contentHash, lastModified });
+		this.objects.set(path, { plaintext, etag, contentHash, lastModified, mtime });
 	}
 
 	has(path: string): boolean {

@@ -2,8 +2,10 @@ import {
 	DerivedKeys,
 	decryptContentBlob,
 	decryptPath,
+	decryptString,
 	encryptContentBlob,
 	encryptPath,
+	encryptString,
 	hmacObjectKey,
 	keyedContentHash,
 } from "../crypto/crypto";
@@ -15,6 +17,8 @@ import { S3Config, deleteObject, getObject, headObject, listObjects, putObject }
 
 const META_PATH_KEY = "enc-path";
 const META_HASH_KEY = "content-hash";
+/** Encrypted (contentKey) string of the source file's mtime in milliseconds. */
+const META_MTIME_KEY = "enc-mtime";
 /** Present (value "2") only on objects written with the keyed-HMAC content
  * hash (BACKLOG.md #2). Its absence means the object's `content-hash`
  * metadata is a bare SHA-256, from before that migration. */
@@ -55,6 +59,20 @@ export class S3RemoteAdapter implements RemoteAdapter {
 		private readonly metaCache: RemoteMetaCache = new RemoteMetaCache()
 	) {}
 
+	/** Missing, undecryptable or non-numeric metadata means "no mtime" — older
+	 * objects simply fall back to previous behavior. */
+	private async decryptMtime(raw: string | undefined): Promise<number | undefined> {
+		if (!raw) return undefined;
+		try {
+			const text = await decryptString(this.keys.contentKey, raw);
+			if (text.trim() === "") return undefined;
+			const value = Number(text);
+			return Number.isFinite(value) ? value : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	async list(): Promise<RemoteObjectMeta[]> {
 		this.legacyKeysByPath.clear();
 		const objects = await listObjects(this.config, "");
@@ -68,9 +86,10 @@ export class S3RemoteAdapter implements RemoteAdapter {
 			let path: string;
 			let contentHash: string;
 			let hashIsLegacy: boolean;
+			let mtime: number | undefined;
 
 			if (cached && cached.etag === obj.etag) {
-				({ path, contentHash, hashIsLegacy } = cached);
+				({ path, contentHash, hashIsLegacy, mtime } = cached);
 			} else {
 				const head = await headObject(this.config, obj.key);
 				const encPath = head.metadata[META_PATH_KEY];
@@ -81,8 +100,9 @@ export class S3RemoteAdapter implements RemoteAdapter {
 				path = normalizePath(rawPath);
 				contentHash = rawHash;
 				hashIsLegacy = head.metadata[META_HASH_VERSION_KEY] !== CURRENT_HASH_VERSION;
+				mtime = await this.decryptMtime(head.metadata[META_MTIME_KEY]);
 
-				this.metaCache.set(obj.key, { etag: obj.etag, path, contentHash, hashIsLegacy });
+				this.metaCache.set(obj.key, { etag: obj.etag, path, contentHash, hashIsLegacy, mtime });
 			}
 
 			// Cheap (pure crypto, no network) so this always runs, cache hit or
@@ -91,7 +111,7 @@ export class S3RemoteAdapter implements RemoteAdapter {
 			const canonicalKey = await hmacObjectKey(this.keys.pathHmacKey, path);
 			if (canonicalKey !== obj.key) this.legacyKeysByPath.set(path, obj.key);
 
-			results.push({ objectKey: obj.key, path, etag: obj.etag, lastModified: obj.lastModified, contentHash, hashIsLegacy });
+			results.push({ objectKey: obj.key, path, etag: obj.etag, lastModified: obj.lastModified, contentHash, hashIsLegacy, mtime });
 		}
 
 		this.metaCache.retainOnly(seenKeys);
@@ -109,8 +129,9 @@ export class S3RemoteAdapter implements RemoteAdapter {
 		// pre-#7 blobs have no AAD to mismatch in the first place.
 		const plaintext = await decryptContentBlob(this.keys.contentKey, result.body, normalized);
 		const contentHash = result.metadata[META_HASH_KEY] ?? (await sha256Hex(plaintext));
+		const mtime = await this.decryptMtime(result.metadata[META_MTIME_KEY]);
 
-		return { plaintext, etag: result.etag, contentHash };
+		return { plaintext, etag: result.etag, contentHash, mtime };
 	}
 
 	async put(path: string, plaintext: Uint8Array, options: RemotePutOptions = {}): Promise<{ etag: string }> {
@@ -118,10 +139,11 @@ export class S3RemoteAdapter implements RemoteAdapter {
 		const legacyKey = this.legacyKeysByPath.get(normalized);
 		const objectKey = await hmacObjectKey(this.keys.pathHmacKey, normalized);
 
-		const [encPath, contentHash, encryptedBody] = await Promise.all([
+		const [encPath, contentHash, encryptedBody, encMtime] = await Promise.all([
 			encryptPath(this.keys.contentKey, normalized),
 			keyedContentHash(this.keys.contentHashKey, plaintext),
 			encryptContentBlob(this.keys.contentKey, plaintext, normalized),
+			options.mtime !== undefined ? encryptString(this.keys.contentKey, String(options.mtime)) : Promise.resolve(undefined),
 		]);
 
 		// The canonical (normalized-path) key doesn't exist yet when a legacy key
@@ -140,6 +162,7 @@ export class S3RemoteAdapter implements RemoteAdapter {
 				[META_PATH_KEY]: encPath,
 				[META_HASH_KEY]: contentHash,
 				[META_HASH_VERSION_KEY]: CURRENT_HASH_VERSION,
+				...(encMtime !== undefined ? { [META_MTIME_KEY]: encMtime } : {}),
 			},
 		});
 
@@ -159,7 +182,13 @@ export class S3RemoteAdapter implements RemoteAdapter {
 		// Populate the cache immediately with what we just wrote, so a later
 		// pass's list() doesn't need to HEAD this object to learn what its own
 		// write already told it.
-		this.metaCache.set(objectKey, { etag: result.etag, path: normalized, contentHash, hashIsLegacy: false });
+		this.metaCache.set(objectKey, {
+			etag: result.etag,
+			path: normalized,
+			contentHash,
+			hashIsLegacy: false,
+			mtime: options.mtime,
+		});
 
 		return result;
 	}

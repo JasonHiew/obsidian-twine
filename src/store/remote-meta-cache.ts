@@ -3,6 +3,8 @@ export interface CachedObjectMeta {
 	path: string;
 	contentHash: string;
 	hashIsLegacy: boolean;
+	/** Decrypted source file mtime (ms since epoch), undefined for older objects. */
+	mtime?: number;
 }
 
 /**

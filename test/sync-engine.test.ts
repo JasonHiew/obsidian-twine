@@ -349,7 +349,7 @@ describe("stale or corrupted cached remoteEtag self-heals", () => {
 describe("mtime bookkeeping after a download (BACKLOG.md #8)", () => {
 	it("does not re-read a downloaded file on the very next pass if nothing changed", async () => {
 		const remote = new InMemoryRemote();
-		await remote.seed("note.md", "content from remote", new Date().toISOString());
+		await remote.seed("note.md", "content from remote", new Date().toISOString(), 1_234_567);
 
 		const vault = new InMemoryVault();
 		const manifest = new SyncManifest();
@@ -553,5 +553,249 @@ describe("saves landing mid-pass (typing while a pass runs)", () => {
 		vault.readFile = read;
 		expect(first.conflictCopies).toEqual([]);
 		expect(vault.readText("n.md")).toBe("one\nlocal more\nthree\n");
+	});
+});
+
+describe("mtime preservation in sync passes", () => {
+	it("uploads the local file mtime and keeps conditional headers", async () => {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const puts: { path: string; options?: Record<string, unknown> }[] = [];
+		const spyRemote: RemoteAdapter = {
+			list: () => remote.list(),
+			get: (path) => remote.get(path),
+			delete: (path, ifMatch) => remote.delete(path, ifMatch),
+			put: async (path, data, options) => {
+				puts.push({ path, options: options as Record<string, unknown> });
+				return remote.put(path, data, options);
+			},
+		};
+
+		vault.seed("note.md", "first", 111_222);
+		await runSyncPass(makeCtx(vault, spyRemote, manifest, "a"));
+		expect(puts).toHaveLength(1);
+		expect(puts[0].options).toMatchObject({ ifNoneMatch: "*", mtime: 111_222 });
+		expect((await remote.get("note.md")).mtime).toBe(111_222);
+
+		const etagBeforeSecondPut = (await remote.list())[0].etag;
+		vault.seed("note.md", "second", 333_444);
+		await runSyncPass(makeCtx(vault, spyRemote, manifest, "a"));
+		expect(puts).toHaveLength(2);
+		expect(puts[1].options).toEqual({ ifMatch: etagBeforeSecondPut, mtime: 333_444 });
+		expect((await remote.get("note.md")).mtime).toBe(333_444);
+	});
+
+	it("applies the remote mtime when downloading", async () => {
+		const remote = new InMemoryRemote();
+		const remoteMtime = 1_650_000_000_000;
+		await remote.seed("note.md", "content from remote", new Date(1_000_000).toISOString(), remoteMtime);
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const writes: (number | undefined)[] = [];
+		const originalWrite = vault.writeFile.bind(vault);
+		vault.writeFile = async (path, data, mtime) => {
+			writes.push(mtime);
+			return originalWrite(path, data, mtime);
+		};
+
+		const result = await runSyncPass(makeCtx(vault, remote, manifest, "a"));
+		expect(result.errors).toEqual([]);
+		expect(writes).toEqual([remoteMtime]);
+		expect((await vault.stat("note.md")).mtime).toBe(remoteMtime);
+		expect(manifest.get("note.md")?.mtime).toBe(remoteMtime);
+	});
+
+	it("preserves remote and local mtimes in conflict resolution", async () => {
+		const remote = new InMemoryRemote();
+		const remoteMtime = 7_000_000;
+		await remote.seed("note.md", "remote version", new Date(1_000_000).toISOString(), remoteMtime);
+		const vault = new InMemoryVault();
+		const localMtime = 123_456;
+		vault.seed("note.md", "local version", localMtime);
+		const manifest = new SyncManifest();
+
+		const result = await runSyncPass(makeCtx(vault, remote, manifest, "a"));
+		expect(result.errors).toEqual([]);
+		expect(result.conflictCopies).toHaveLength(1);
+		expect(vault.readText("note.md")).toBe("remote version");
+		expect((await vault.stat("note.md")).mtime).toBe(remoteMtime);
+		expect((await vault.stat(result.conflictCopies[0].copyPath)).mtime).toBe(localMtime);
+		expect((await remote.get("note.md")).mtime).toBe(remoteMtime);
+	});
+
+	it("uses the winning side's mtime for line-ending-only conflicts", async () => {
+		// Remote LF wins over local CRLF: local file gets the remote mtime.
+		const remoteA = new InMemoryRemote();
+		await remoteA.seed("n.md", "one\ntwo\n", new Date(1_000_000).toISOString(), 700_000);
+		const vaultA = new InMemoryVault();
+		vaultA.seed("n.md", "one\r\ntwo\r\n", 100);
+		await runSyncPass(makeCtx(vaultA, remoteA, new SyncManifest(), "a"));
+		expect((await vaultA.stat("n.md")).mtime).toBe(700_000);
+
+		// Local LF wins over remote CRLF: uploaded object gets the local mtime.
+		const remoteB = new InMemoryRemote();
+		await remoteB.seed("l.md", "one\r\ntwo\r\n", new Date(1_000_000).toISOString(), 700_000);
+		const vaultB = new InMemoryVault();
+		vaultB.seed("l.md", "one\ntwo\n", 300_000);
+		await runSyncPass(makeCtx(vaultB, remoteB, new SyncManifest(), "a"));
+		expect((await remoteB.get("l.md")).mtime).toBe(300_000);
+	});
+
+	it("uploads and writes merged content with local mtime", async () => {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const cache = await makeCache();
+
+		vault.seed("note.md", "a\nb\nc\nd\n", 100);
+		await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		await remote.seed("note.md", "a\nb\nC\nd\n", new Date(2_000_000).toISOString(), 200_000);
+		vault.seed("note.md", "A\nb\nc\nd\n", 300);
+
+		const result = await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		expect(result.errors).toEqual([]);
+		expect(result.conflictCopies).toEqual([]);
+		expect(vault.readText("note.md")).toBe("A\nb\nC\nd\n");
+		expect((await remote.get("note.md")).mtime).toBe(300);
+		expect((await vault.stat("note.md")).mtime).toBe(300);
+	});
+});
+
+describe("retroactive local mtime repair on noop entries", () => {
+	const content = "already synced";
+	const contentBytes = new TextEncoder().encode(content);
+
+	async function seedExistingDevice(remoteMtime: number | undefined, localMtime: number) {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		await remote.seed("note.md", content, new Date(1_000_000).toISOString(), remoteMtime);
+		vault.seed("note.md", content, localMtime);
+		const [remoteEntry] = await remote.list();
+		const hash = await sha256Hex(contentBytes);
+		manifest.set({
+			path: "note.md",
+			contentHash: hash,
+			mtime: localMtime,
+			size: contentBytes.byteLength,
+			remoteEtag: remoteEntry.etag,
+			lastSyncedHash: hash,
+		});
+
+		let writes = 0;
+		const originalWrite = vault.writeFile.bind(vault);
+		vault.writeFile = async (path, data, mtime) => {
+			writes++;
+			return originalWrite(path, data, mtime);
+		};
+		return { remote, vault, manifest, getWrites: () => writes };
+	}
+
+	it("rewrites the local file with the same bytes and remote mtime, then converges", async () => {
+		const remoteMtime = 1_700_000_000_000;
+		const { remote, vault, manifest, getWrites } = await seedExistingDevice(remoteMtime, 1_800_000_000_000);
+		const log = vi.fn();
+
+		const result = await runSyncPass({ ...makeCtx(vault, remote, manifest, "old-device"), log });
+		expect(result.errors).toEqual([]);
+		expect(result.conflictCopies).toEqual([]);
+		expect(getWrites()).toBe(1);
+		expect(vault.readText("note.md")).toBe(content);
+		expect((await vault.stat("note.md")).mtime).toBe(remoteMtime);
+		expect(manifest.get("note.md")?.mtime).toBe(remoteMtime);
+		expect(log).toHaveBeenCalledWith(expect.stringContaining("note.md"));
+
+		const second = await runSyncPass({ ...makeCtx(vault, remote, manifest, "old-device"), log });
+		expect(second.errors).toEqual([]);
+		expect(second.plan.every((e) => e.action === "noop")).toBe(true);
+		expect(getWrites()).toBe(1);
+	});
+
+	it("uploads mtime metadata once for an existing object that has none, then converges", async () => {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const localMtime = 1_600_000_000_000;
+		vault.seed("old.md", content, localMtime);
+		await remote.seed("old.md", content, new Date(1_000_000).toISOString());
+		const [remoteEntry] = await remote.list();
+		const hash = await sha256Hex(contentBytes);
+		manifest.set({
+			path: "old.md",
+			contentHash: hash,
+			mtime: localMtime,
+			size: contentBytes.byteLength,
+			remoteEtag: remoteEntry.etag,
+			lastSyncedHash: hash,
+		});
+
+		let puts = 0;
+		const spyRemote: RemoteAdapter = {
+			list: () => remote.list(),
+			get: (path) => remote.get(path),
+			delete: (path, ifMatch) => remote.delete(path, ifMatch),
+			put: async (path, data, options) => {
+				puts++;
+				return remote.put(path, data, options);
+			},
+		};
+		const log = vi.fn();
+
+		const first = await runSyncPass({ ...makeCtx(vault, spyRemote, manifest, "a"), log });
+		expect(first.errors).toEqual([]);
+		expect(first.conflictCopies).toEqual([]);
+		expect(puts).toBe(1);
+		expect((await remote.get("old.md")).mtime).toBe(localMtime);
+		expect((await vault.stat("old.md")).mtime).toBe(localMtime);
+		expect(manifest.get("old.md")?.mtime).toBe(localMtime);
+		expect(log).toHaveBeenCalledWith(expect.stringContaining("modification time metadata"));
+
+		const second = await runSyncPass({ ...makeCtx(vault, spyRemote, manifest, "a"), log });
+		expect(second.errors).toEqual([]);
+		expect(puts).toBe(1);
+	});
+
+	it("uploads mtime metadata instead of touching local files on old objects", async () => {
+		const { remote, vault, manifest, getWrites } = await seedExistingDevice(undefined, 1_800_000_000_000);
+		const log = vi.fn();
+
+		const result = await runSyncPass({ ...makeCtx(vault, remote, manifest, "old-device"), log });
+		expect(result.errors).toEqual([]);
+		expect(getWrites()).toBe(0);
+		expect((await vault.stat("note.md")).mtime).toBe(1_800_000_000_000);
+		expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Restored"));
+	});
+
+	it("skips repair when local and remote mtimes are within tolerance", async () => {
+		const remoteMtime = 1_700_000_000_000;
+		const { remote, vault, manifest, getWrites } = await seedExistingDevice(remoteMtime, remoteMtime + 900);
+
+		const result = await runSyncPass(makeCtx(vault, remote, manifest, "old-device"));
+		expect(result.errors).toEqual([]);
+		expect(getWrites()).toBe(0);
+		expect((await vault.stat("note.md")).mtime).toBe(remoteMtime + 900);
+	});
+
+	it("does not write when local content changed mid-pass", async () => {
+		const remoteMtime = 1_700_000_000_000;
+		const { remote, vault, manifest, getWrites } = await seedExistingDevice(remoteMtime, 1_800_000_000_000);
+		const originalRead = vault.readFile.bind(vault);
+		let firstRead = true;
+		vault.readFile = async (path) => {
+			if (firstRead) {
+				firstRead = false;
+				vault.seed("note.md", "changed mid-pass", 1_900_000_000_000);
+			}
+			return originalRead(path);
+		};
+		const log = vi.fn();
+
+		const result = await runSyncPass({ ...makeCtx(vault, remote, manifest, "old-device"), log });
+		expect(result.errors).toEqual([]);
+		expect(getWrites()).toBe(0);
+		expect(vault.readText("note.md")).toBe("changed mid-pass");
+		expect((await vault.stat("note.md")).mtime).toBe(1_900_000_000_000);
+		expect(log).toHaveBeenCalledWith(expect.stringContaining("changed on this device mid-pass"));
 	});
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	decryptString,
 	deriveKeys,
 	encryptBytes,
 	encryptContentBlob,
@@ -9,7 +10,7 @@ import {
 	keyedContentHash,
 } from "../src/crypto/crypto";
 import { RemoteMetaCache } from "../src/store/remote-meta-cache";
-import { getObject, S3Config } from "../src/store/s3-client";
+import { getObject, headObject, S3Config } from "../src/store/s3-client";
 import { S3RemoteAdapter } from "../src/store/s3-remote-adapter";
 import { FakeS3Bucket } from "./fake-s3-bucket";
 
@@ -363,5 +364,87 @@ describe("AES-GCM AAD content binding (BACKLOG.md #7)", () => {
 		// Decrypting the forged object under its claimed path must fail — the
 		// AAD (bound to "secret.md" at encryption time) doesn't match "public.md".
 		await expect(adapter.get("public.md")).rejects.toThrow();
+	});
+});
+
+describe("mtime preservation through encrypted object metadata", () => {
+	const MTIME = 1_700_000_123_456;
+
+	it("stores mtime encrypted, returns it from get() and list(), and caches it by etag", async () => {
+		const bucket = new FakeS3Bucket();
+		const metaCache = new RemoteMetaCache();
+		const { adapter, keys, config } = await makeAdapter(bucket, metaCache);
+		const plaintext = new TextEncoder().encode("timed note");
+
+		const { etag } = await adapter.put("note.md", plaintext, { ifNoneMatch: "*", mtime: MTIME });
+		const objectKey = await hmacObjectKey(keys.pathHmacKey, "note.md");
+
+		const head = await headObject(config, objectKey);
+		const raw = head.metadata["enc-mtime"];
+		expect(raw).toBeDefined();
+		expect(raw).not.toContain(String(MTIME));
+		expect(await decryptString(keys.contentKey, raw)).toBe(String(MTIME));
+
+		const got = await adapter.get("note.md");
+		expect(got.mtime).toBe(MTIME);
+		expect(got.etag).toBe(etag);
+
+		// put() populated the cache keyed by the new etag, mtime included.
+		expect(metaCache.get(objectKey)?.mtime).toBe(MTIME);
+		const headsBefore = bucket.requestCounts.HEAD;
+		const listed = await adapter.list();
+		expect(bucket.requestCounts.HEAD).toBe(headsBefore);
+		expect(listed[0].mtime).toBe(MTIME);
+
+		// A cold cache HEADs and decrypts the same mtime.
+		const coldAdapter = new S3RemoteAdapter(config, keys, new RemoteMetaCache());
+		const coldListed = await coldAdapter.list();
+		expect(bucket.requestCounts.HEAD).toBe(headsBefore + 1);
+		expect(coldListed[0].mtime).toBe(MTIME);
+		expect((await coldAdapter.get("note.md")).mtime).toBe(MTIME);
+	});
+
+	it("returns undefined mtime for objects written without it (backward compatibility)", async () => {
+		const bucket = new FakeS3Bucket();
+		const { adapter } = await makeAdapter(bucket);
+
+		await adapter.put("old.md", new TextEncoder().encode("old object"), { ifNoneMatch: "*" });
+
+		const [entry] = await adapter.list();
+		expect(entry.mtime).toBeUndefined();
+		expect((await adapter.get("old.md")).mtime).toBeUndefined();
+	});
+
+	it("treats malformed or undecryptable mtime metadata as undefined", async () => {
+		const bucket = new FakeS3Bucket();
+		const { keys } = await makeAdapter(bucket);
+		const plaintext = new TextEncoder().encode("legacy/foreign metadata");
+		const encryptedBody = await encryptContentBlob(keys.contentKey, plaintext, "bad.md");
+
+		for (const badMtime of ["not-valid-base64-cipher", "!!!", ""]) {
+			const key = await hmacObjectKey(keys.pathHmacKey, "bad.md");
+			bucket.seedRaw(key, encryptedBody, {
+				"enc-path": await encryptPath(keys.contentKey, "bad.md"),
+				"content-hash": await keyedContentHash(keys.contentHashKey, plaintext),
+				"hash-v": "2",
+				"enc-mtime": badMtime,
+			});
+
+			const coldAdapter = new S3RemoteAdapter(
+				{
+					endpoint: "https://fake-bucket.example.com",
+					region: "auto",
+					bucket: "my-bucket",
+					accessKeyId: "AKIA_FAKE",
+					secretAccessKey: "fake-secret",
+					fetcher: bucket.fetcher,
+				},
+				keys,
+				new RemoteMetaCache()
+			);
+			const listed = await coldAdapter.list();
+			expect(listed[0].mtime).toBeUndefined();
+			expect((await coldAdapter.get("bad.md")).mtime).toBeUndefined();
+		}
 	});
 });

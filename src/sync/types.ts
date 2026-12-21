@@ -32,6 +32,8 @@ export interface RemoteFileState {
 	contentHash: string;
 	etag: string;
 	lastModified: string;
+	/** Source file modification time (ms since epoch), when the remote object has one. */
+	mtime?: number;
 	/** True if this object predates the keyed content-hash migration (BACKLOG.md #2)
 	 * and `contentHash` is therefore a bare SHA-256, not an HMAC. */
 	hashIsLegacy?: boolean;

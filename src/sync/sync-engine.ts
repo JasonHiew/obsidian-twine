@@ -104,6 +104,7 @@ async function computeRemoteStates(ctx: SyncEngineContext): Promise<RemoteFileSt
 		contentHash: o.contentHash,
 		etag: o.etag,
 		lastModified: o.lastModified,
+		mtime: o.mtime,
 	}));
 }
 
@@ -119,7 +120,24 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 
 	for (const entry of plan) {
 		if (entry.action === "noop") {
-			if (reconcileNoopManifest(ctx.manifest, entry)) await ctx.persistManifest();
+			let manifestChanged = reconcileNoopManifest(ctx.manifest, entry);
+			if (entry.local && entry.remote) {
+				try {
+					if (entry.remote.mtime === undefined) {
+						if (await backfillNoopMtime(ctx, entry)) manifestChanged = true;
+					} else if (await repairNoopMtime(ctx, entry)) {
+						manifestChanged = true;
+					}
+				} catch (error) {
+					if (error instanceof LocalChangedError) {
+						ctx.log?.(`${entry.path} changed on this device mid-pass, will reconcile next pass`);
+					} else {
+						ctx.log?.(`Sync error for ${entry.path}: ${String(error)}`);
+						errors.push({ path: entry.path, error });
+					}
+				}
+			}
+			if (manifestChanged) await ctx.persistManifest();
 			if (entry.local && entry.remote && ctx.baseCache) {
 				try {
 					await ctx.baseCache.set(entry.path, await ctx.vault.readFile(entry.path));
@@ -191,6 +209,75 @@ function reconcileNoopManifest(manifest: SyncManifest, entry: SyncPlanEntry): bo
 	return false;
 }
 
+/** Tolerance for comparing a local filesystem mtime with the remote source
+ * mtime: platforms/filesystems round timestamps differently (e.g. to whole
+ * seconds or milliseconds), so tiny differences aren't worth rewriting for. */
+const MTIME_REPAIR_TOLERANCE_MS = 1000;
+
+/**
+ * One-time migration for objects written before mtime metadata existed: when
+ * both sides already agree on content but the remote object has no mtime,
+ * conditionally PUT the same bytes again with this file's mtime attached.
+ * Once one device does this, every other device can restore its local mtime
+ * from the bucket. Conditional on the listed etag so a concurrent edit is
+ * never overwritten (next pass handles it).
+ */
+async function backfillNoopMtime(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<boolean> {
+	const local = entry.local;
+	const remote = entry.remote;
+	if (!local || !remote || local.contentHash !== remote.contentHash) return false;
+
+	const bytes = await ctx.vault.readFile(entry.path);
+	if ((await ctx.hashFn(bytes)) !== local.contentHash) throw new LocalChangedError(entry.path);
+	await assertLocalUnchanged(ctx, entry.path, local.contentHash);
+	const localStat = await ctx.vault.stat(entry.path);
+	const { etag } = await ctx.remote.put(entry.path, bytes, {
+		ifMatch: remote.etag,
+		mtime: localStat.mtime,
+	});
+	ctx.manifest.set({
+		path: entry.path,
+		contentHash: local.contentHash,
+		mtime: localStat.mtime,
+		size: localStat.size,
+		remoteEtag: etag,
+		lastSyncedHash: local.contentHash,
+	});
+	ctx.log?.(`Stored modification time metadata for ${entry.path}`);
+	return true;
+}
+
+/**
+ * Existing devices that synced before mtime preservation have local files
+ * carrying sync-time mtimes, and matching content hashes, so they stay noop
+ * forever. When both sides exist with identical content and the remote object
+ * knows its source mtime, restore that mtime locally without changing bytes.
+ * Returns true if the manifest was updated (caller persists only then).
+ */
+async function repairNoopMtime(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<boolean> {
+	const local = entry.local;
+	const remote = entry.remote;
+	if (!local || !remote || remote.mtime === undefined) return false;
+	if (local.contentHash !== remote.contentHash) return false;
+	if (Math.abs(local.mtime - remote.mtime) <= MTIME_REPAIR_TOLERANCE_MS) return false;
+
+	const bytes = await ctx.vault.readFile(entry.path);
+	if ((await ctx.hashFn(bytes)) !== local.contentHash) throw new LocalChangedError(entry.path);
+	await assertLocalUnchanged(ctx, entry.path, local.contentHash);
+	await ctx.vault.writeFile(entry.path, bytes, remote.mtime);
+	const stat = await ctx.vault.stat(entry.path);
+	ctx.manifest.set({
+		path: entry.path,
+		contentHash: local.contentHash,
+		mtime: stat.mtime,
+		size: stat.size,
+		remoteEtag: remote.etag,
+		lastSyncedHash: local.contentHash,
+	});
+	ctx.log?.(`Restored modification time for ${entry.path}`);
+	return true;
+}
+
 async function applyEntry(ctx: PassContext, entry: SyncPlanEntry): Promise<void> {
 	switch (entry.action) {
 		case "uploadLocal":
@@ -218,13 +305,16 @@ async function applyUploadLocal(ctx: SyncEngineContext, entry: SyncPlanEntry): P
 	// minute of typing). When the content moved on, the listed mtime stays in
 	// the manifest so the next pass rehashes the file.
 	const contentHash = await ctx.hashFn(bytes);
+	const localStat = await ctx.vault.stat(entry.path);
 
 	// Condition on the etag classify() just observed THIS pass (entry.remote),
 	// not the manifest's cached one — the cached value can go stale or (as
 	// happened live 2026-07-09) get corrupted, and conditioning on it instead
 	// of the freshly-listed remote state means a bad cached value can never
 	// self-heal: every retry keeps failing against the same wrong condition.
-	const options = entry.remote ? { ifMatch: entry.remote.etag } : { ifNoneMatch: "*" as const };
+	const options = entry.remote
+		? { ifMatch: entry.remote.etag, mtime: localStat.mtime }
+		: { ifNoneMatch: "*" as const, mtime: localStat.mtime };
 
 	const { etag } = await ctx.remote.put(entry.path, bytes, options);
 
@@ -242,7 +332,7 @@ async function applyUploadLocal(ctx: SyncEngineContext, entry: SyncPlanEntry): P
 async function applyDownloadRemote(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<void> {
 	const result = await ctx.remote.get(entry.path);
 	await assertLocalUnchanged(ctx, entry.path, entry.local?.contentHash);
-	await ctx.vault.writeFile(entry.path, result.plaintext);
+	await ctx.vault.writeFile(entry.path, result.plaintext, result.mtime);
 	// Real mtime the vault just assigned, not Date.now() — see adapters.ts'
 	// VaultAdapter#stat doc comment (BACKLOG.md #8): using the wrong value here
 	// makes computeLocalStates() miss its cheap unchanged-check on every single
@@ -271,7 +361,10 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 	if (lineEndingWinner === "local") {
 		// A concurrent remote change makes this put fail; the next pass re-lists
 		// and classifies again, so nothing is lost.
-		const { etag } = await ctx.remote.put(entry.path, localBytes, { ifMatch: remoteResult.etag });
+		const { etag } = await ctx.remote.put(entry.path, localBytes, {
+			ifMatch: remoteResult.etag,
+			mtime: entry.local?.mtime,
+		});
 		const stat = await ctx.vault.stat(entry.path);
 		const contentHash = await ctx.hashFn(localBytes);
 		ctx.manifest.set({ path: entry.path, contentHash, mtime: stat.mtime, size: stat.size, remoteEtag: etag, lastSyncedHash: contentHash });
@@ -281,7 +374,7 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 	}
 	if (lineEndingWinner === "remote") {
 		await assertLocalUnchanged(ctx, entry.path, localHash);
-		await ctx.vault.writeFile(entry.path, remoteResult.plaintext);
+		await ctx.vault.writeFile(entry.path, remoteResult.plaintext, remoteResult.mtime);
 		const stat = await ctx.vault.stat(entry.path);
 		ctx.manifest.set({ path: entry.path, contentHash: remoteResult.contentHash, mtime: stat.mtime, size: stat.size, remoteEtag: remoteResult.etag, lastSyncedHash: remoteResult.contentHash });
 		await ctx.baseCache?.set(entry.path, remoteResult.plaintext);
@@ -310,9 +403,13 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 			const merged = mergeText(base, local, remote);
 			if (merged.status === "merged") {
 				const mergedBytes = new TextEncoder().encode(merged.text);
+				const mergedMtime = entry.local?.mtime ?? Date.now();
 				await assertLocalUnchanged(ctx, entry.path, localHash);
 				try {
-					const { etag } = await ctx.remote.put(entry.path, mergedBytes, { ifMatch: remoteResult.etag });
+					const { etag } = await ctx.remote.put(entry.path, mergedBytes, {
+						ifMatch: remoteResult.etag,
+						mtime: mergedMtime,
+					});
 					if (!(await localStillMatches(ctx, entry.path, localHash))) {
 						// Saved again while the merge uploaded. Keep that save: the bucket
 						// now has this device's text as read plus the other side's edits,
@@ -322,7 +419,7 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 						ctx.log?.(`${entry.path} changed on this device while its merge uploaded, will merge again next pass`);
 						return;
 					}
-					await ctx.vault.writeFile(entry.path, mergedBytes);
+					await ctx.vault.writeFile(entry.path, mergedBytes, mergedMtime);
 					const stat = await ctx.vault.stat(entry.path);
 					const contentHash = await ctx.hashFn(mergedBytes);
 					ctx.manifest.set({ path: entry.path, contentHash, mtime: stat.mtime, size: stat.size, remoteEtag: etag, lastSyncedHash: contentHash });
@@ -341,18 +438,23 @@ async function applyConflict(ctx: PassContext, entry: SyncPlanEntry): Promise<vo
 	await preserveConflict(ctx, entry, localBytes, remoteResult);
 }
 
-async function preserveConflict(ctx: PassContext, entry: SyncPlanEntry, localBytes: Uint8Array, remoteResult: { plaintext: Uint8Array; etag: string; contentHash: string }): Promise<void> {
+async function preserveConflict(
+	ctx: PassContext,
+	entry: SyncPlanEntry,
+	localBytes: Uint8Array,
+	remoteResult: { plaintext: Uint8Array; etag: string; contentHash: string; mtime?: number }
+): Promise<void> {
 	await assertLocalUnchanged(ctx, entry.path, await ctx.hashFn(localBytes));
 	const resolution = resolveConflict(entry, ctx.deviceName);
 	// The remote object remains canonical. Preserve the local divergent content
 	// at a collision-proof path, then replace the local original with remote's.
 	const copy = await allocateConflictCopy(ctx, resolution.conflictCopyPath, localBytes);
 	if (!copy.reused) {
-		await ctx.vault.writeFile(copy.path, localBytes);
+		await ctx.vault.writeFile(copy.path, localBytes, entry.local?.mtime);
 		ctx.conflictCopies.push({ path: entry.path, copyPath: copy.path });
 		ctx.log?.(`Conflict on ${entry.path}: kept the bucket's version, this device's version is now ${copy.path}`);
 	}
-	await ctx.vault.writeFile(entry.path, remoteResult.plaintext);
+	await ctx.vault.writeFile(entry.path, remoteResult.plaintext, remoteResult.mtime);
 	// Real mtime the vault just assigned — see applyDownloadRemote's comment
 	// and BACKLOG.md #8.
 	const stat = await ctx.vault.stat(entry.path);

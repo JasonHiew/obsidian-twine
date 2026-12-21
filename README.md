@@ -106,6 +106,8 @@ The code is encrypted with AES-256-GCM under a key stretched from the password w
 
 What it syncs, like the plugin: every file outside hidden folders. Deletions from other devices move files into `<vault>/.trash/`. The config folder (`.obsidian`) is left out unless you set `"syncConfigFolder": true`, and Twine's own plugin folder never syncs.
 
+File modification times are preserved across devices: each object carries its source file's mtime as encrypted metadata, and downloads set the local file's mtime to match, so Obsidian's "Modified time" sorting works on mobile and desktop. Existing devices repair files whose content already matches but whose mtime came from an earlier sync. Older bucket objects (and older clients) that lack mtime metadata simply keep the previous behavior.
+
 ### 1. Download
 
 ```sh

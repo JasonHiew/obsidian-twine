@@ -71,6 +71,17 @@ describe("FsVaultAdapter", () => {
 		expect(stat).toMatchObject({ path: "New/Folder/Note.md", size: 7 });
 	});
 
+	it("applies an explicit mtime after writing, like Obsidian's writeBinary options", async () => {
+		const vault = new FsVaultAdapter(root, scope(false));
+		const mtime = 1_700_000_123_456;
+
+		await vault.writeFile("Dated/Note.md", text("dated"), mtime);
+
+		const stat = await vault.stat("Dated/Note.md");
+		expect(stat.mtime).toBe(mtime);
+		expect((await fs.stat(path.join(root, "Dated", "Note.md"))).mtimeMs).toBeCloseTo(mtime, 0);
+	});
+
 	it("moves deleted files into .trash, numbering repeats", async () => {
 		await put("A/Note.md", "one");
 		const vault = new FsVaultAdapter(root, scope(false));

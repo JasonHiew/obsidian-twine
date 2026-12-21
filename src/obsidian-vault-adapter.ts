@@ -86,24 +86,25 @@ export class ObsidianVaultAdapter implements VaultAdapter {
 		return new Uint8Array(await this.vault.readBinary(file));
 	}
 
-	async writeFile(path: string, data: Uint8Array): Promise<void> {
+	async writeFile(path: string, data: Uint8Array, mtime?: number): Promise<void> {
 		const normalized = normalizePath(path);
 		this.onOwnWrite?.(normalized);
+		const options = mtime !== undefined ? { mtime } : undefined;
 		if (this.isConfigPath(normalized)) {
 			if (!this.shouldSync(normalized)) throw new Error(`Config path is outside the sync scope: ${path}`);
 			await this.ensureConfigParentFolders(normalized);
-			await this.vault.adapter.writeBinary(normalized, toArrayBuffer(data));
+			await this.vault.adapter.writeBinary(normalized, toArrayBuffer(data), options);
 			return;
 		}
 
 		const existing = this.vault.getAbstractFileByPath(normalized);
 		if (existing instanceof TFile) {
-			await this.vault.modifyBinary(existing, toArrayBuffer(data));
+			await this.vault.modifyBinary(existing, toArrayBuffer(data), options);
 			return;
 		}
 
 		await this.ensureParentFolders(normalized);
-		await this.vault.createBinary(normalized, toArrayBuffer(data));
+		await this.vault.createBinary(normalized, toArrayBuffer(data), options);
 	}
 
 	async deleteFile(path: string): Promise<void> {

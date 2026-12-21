@@ -52,9 +52,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export class BaseContentCache {
 	private readonly entries = new Map<string, Entry>();
 	private nextAccess = 1;
+	/** Whether the in-memory state differs from what was last persisted. */
+	private dirty = false;
 
 	static fromJSON(contentKey: CryptoKey, serialized: unknown): BaseContentCache {
 		return new BaseContentCache(contentKey, serialized);
+	}
+
+	get isDirty(): boolean {
+		return this.dirty;
+	}
+
+	markClean(): void {
+		this.dirty = false;
 	}
 
 	constructor(private readonly contentKey: CryptoKey, serialized?: unknown) {
@@ -111,13 +121,14 @@ export class BaseContentCache {
 			if (ciphertext.byteLength > BASE_CACHE_TOTAL_LIMIT) return;
 			this.entries.set(normalized, { ciphertext, access: this.allocateAccess() });
 			this.evict();
+			this.dirty = true;
 		} catch {
 			// A failed encryption must not leave stale plaintext or metadata behind.
 		}
 	}
 
 	delete(path: string): void {
-		this.entries.delete(normalizePath(path));
+		if (this.entries.delete(normalizePath(path))) this.dirty = true;
 	}
 
 	toJSON(): SerializedBaseCache {

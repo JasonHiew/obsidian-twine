@@ -84,3 +84,23 @@ describe("BaseContentCache", () => {
 		expect(await reloaded.get("good.md")).toEqual(new TextEncoder().encode("good"));
 	});
 });
+
+describe("BaseContentCache dirty tracking", () => {
+	it("starts clean and marks dirty only when an entry is stored or deleted", async () => {
+		const contentKey = await key();
+		const cache = new BaseContentCache(contentKey);
+		expect(cache.isDirty).toBe(false);
+		await cache.set("image.png", new Uint8Array([1]));
+		expect(cache.isDirty).toBe(false);
+		await cache.set("note.md", new TextEncoder().encode("hello"));
+		expect(cache.isDirty).toBe(true);
+		cache.markClean();
+		cache.delete("missing.md");
+		expect(cache.isDirty).toBe(false);
+		cache.delete("note.md");
+		expect(cache.isDirty).toBe(true);
+		cache.markClean();
+		const restored = BaseContentCache.fromJSON(contentKey, {});
+		expect(restored.isDirty).toBe(false);
+	});
+});

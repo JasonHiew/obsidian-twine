@@ -5,6 +5,10 @@ export interface CachedObjectMeta {
 	hashIsLegacy: boolean;
 	/** Decrypted source file mtime (ms since epoch), undefined for older objects. */
 	mtime?: number;
+	/** Whether the object key equals HMAC(normalized path). Undefined in data
+	 * persisted before this field existed; list() fills it in once on the next
+	 * pass so later passes can skip recomputing the HMAC. */
+	canonical?: boolean;
 }
 
 /**
@@ -25,9 +29,19 @@ export interface CachedObjectMeta {
  */
 export class RemoteMetaCache {
 	private entries: Map<string, CachedObjectMeta>;
+	/** Whether the in-memory state differs from what was last persisted. */
+	private dirty = false;
 
 	constructor(initial: Record<string, CachedObjectMeta> = {}) {
 		this.entries = new Map(Object.entries(initial));
+	}
+
+	get isDirty(): boolean {
+		return this.dirty;
+	}
+
+	markClean(): void {
+		this.dirty = false;
 	}
 
 	static fromJSON(data: unknown): RemoteMetaCache {
@@ -47,14 +61,20 @@ export class RemoteMetaCache {
 
 	set(objectKey: string, meta: CachedObjectMeta): void {
 		this.entries.set(objectKey, meta);
+		this.dirty = true;
 	}
 
 	/** Drops entries for object keys not present in the given set — called
 	 * after each list() so the cache doesn't grow unboundedly as objects are
 	 * deleted, renamed (re-keyed), or reconciled off a legacy key. */
 	retainOnly(objectKeys: ReadonlySet<string>): void {
+		let removed = false;
 		for (const key of this.entries.keys()) {
-			if (!objectKeys.has(key)) this.entries.delete(key);
+			if (!objectKeys.has(key)) {
+				this.entries.delete(key);
+				removed = true;
+			}
 		}
+		if (removed) this.dirty = true;
 	}
 }

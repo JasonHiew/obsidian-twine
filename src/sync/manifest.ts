@@ -8,6 +8,8 @@ import { normalizePath } from "../util/path";
  */
 export class SyncManifest {
 	private entries: Map<string, ManifestEntry>;
+	/** Whether the in-memory state differs from what was last persisted. */
+	private dirty = false;
 
 	constructor(initial: ManifestEntry[] = []) {
 		this.entries = new Map(
@@ -16,6 +18,14 @@ export class SyncManifest {
 				return [path, path === e.path ? e : { ...e, path }];
 			})
 		);
+	}
+
+	get isDirty(): boolean {
+		return this.dirty;
+	}
+
+	markClean(): void {
+		this.dirty = false;
 	}
 
 	/** Normalizes path keys on load so a manifest persisted before the Unicode
@@ -40,10 +50,11 @@ export class SyncManifest {
 	set(entry: ManifestEntry): void {
 		const path = normalizePath(entry.path);
 		this.entries.set(path, path === entry.path ? entry : { ...entry, path });
+		this.dirty = true;
 	}
 
 	delete(path: string): void {
-		this.entries.delete(normalizePath(path));
+		if (this.entries.delete(normalizePath(path))) this.dirty = true;
 	}
 
 	has(path: string): boolean {

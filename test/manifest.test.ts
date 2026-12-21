@@ -83,3 +83,19 @@ describe("SyncManifest basic CRUD", () => {
 		expect(manifest.has("never-existed.md")).toBe(false);
 	});
 });
+
+describe("SyncManifest dirty tracking", () => {
+	it("starts clean, marks dirty on set/delete, and clears on markClean", () => {
+		const manifest = SyncManifest.fromJSON([makeEntry("note.md")]);
+		expect(manifest.isDirty).toBe(false);
+		manifest.set(makeEntry("new.md"));
+		expect(manifest.isDirty).toBe(true);
+		manifest.markClean();
+		expect(manifest.isDirty).toBe(false);
+		manifest.delete("note.md");
+		expect(manifest.isDirty).toBe(true);
+		manifest.markClean();
+		manifest.delete("missing.md");
+		expect(manifest.isDirty).toBe(false);
+	});
+});

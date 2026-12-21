@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/crypto/crypto", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../src/crypto/crypto")>();
+	return { ...actual, hmacObjectKey: vi.fn(actual.hmacObjectKey) };
+});
 import {
 	decryptString,
 	deriveKeys,
@@ -446,5 +451,83 @@ describe("mtime preservation through encrypted object metadata", () => {
 			expect(listed[0].mtime).toBeUndefined();
 			expect((await coldAdapter.get("bad.md")).mtime).toBeUndefined();
 		}
+	});
+});
+
+describe("canonical object-key cache flag", () => {
+	it("re-lists unchanged canonical objects without HEAD or HMAC recomputation", async () => {
+		const bucket = new FakeS3Bucket();
+		const metaCache = new RemoteMetaCache();
+		const { adapter, keys, config } = await makeAdapter(bucket, metaCache);
+		await adapter.put("note.md", new TextEncoder().encode("v1"), { ifNoneMatch: "*" });
+
+		const nextPassAdapter = new S3RemoteAdapter(config, keys, metaCache);
+		vi.mocked(hmacObjectKey).mockClear();
+		const headsBefore = bucket.requestCounts.HEAD;
+		const first = await nextPassAdapter.list();
+		expect(bucket.requestCounts.HEAD).toBe(headsBefore);
+		expect(vi.mocked(hmacObjectKey)).not.toHaveBeenCalled();
+
+		vi.mocked(hmacObjectKey).mockClear();
+		const second = await nextPassAdapter.list();
+		expect(bucket.requestCounts.HEAD).toBe(headsBefore);
+		expect(vi.mocked(hmacObjectKey)).not.toHaveBeenCalled();
+		expect(second.map((o) => [o.objectKey, o.path, o.etag, o.contentHash, o.mtime])).toEqual(
+			first.map((o) => [o.objectKey, o.path, o.etag, o.contentHash, o.mtime])
+		);
+	});
+
+	it("fills in canonical on an old persisted cache entry once, then skips HMAC", async () => {
+		const bucket = new FakeS3Bucket();
+		const metaCache = new RemoteMetaCache();
+		const { adapter, keys, config } = await makeAdapter(bucket, metaCache);
+		await adapter.put("note.md", new TextEncoder().encode("v1"), { ifNoneMatch: "*" });
+		const objectKey = await hmacObjectKey(keys.pathHmacKey, "note.md");
+		const cached = metaCache.get(objectKey)!;
+		expect(cached.canonical).toBe(true);
+		metaCache.set(objectKey, { ...cached, canonical: undefined });
+		metaCache.markClean();
+
+		const nextPassAdapter = new S3RemoteAdapter(config, keys, metaCache);
+		vi.mocked(hmacObjectKey).mockClear();
+		const headsBefore = bucket.requestCounts.HEAD;
+		await nextPassAdapter.list();
+		expect(bucket.requestCounts.HEAD).toBe(headsBefore);
+		expect(vi.mocked(hmacObjectKey)).toHaveBeenCalledTimes(1);
+		expect(metaCache.get(objectKey)?.canonical).toBe(true);
+		expect(metaCache.isDirty).toBe(true);
+
+		vi.mocked(hmacObjectKey).mockClear();
+		await nextPassAdapter.list();
+		expect(vi.mocked(hmacObjectKey)).not.toHaveBeenCalled();
+	});
+
+	it("remembers a non-canonical (legacy-keyed) cache entry without recomputing HMAC", async () => {
+		const bucket = new FakeS3Bucket();
+		const metaCache = new RemoteMetaCache();
+		const { keys, config } = await makeAdapter(bucket, metaCache);
+		const plaintext = new TextEncoder().encode("café notes");
+		const encPath = await legacyEncryptPath(keys.contentKey, NFD_PATH);
+		const contentHash = await keyedContentHash(keys.contentHashKey, plaintext);
+		const encryptedBody = await encryptBytes(keys.contentKey, plaintext);
+		bucket.seedRaw("legacy-object-key-abc123", encryptedBody, {
+			"enc-path": encPath,
+			"content-hash": contentHash,
+			"hash-v": "2",
+		});
+
+		const nextPassAdapter = new S3RemoteAdapter(config, keys, metaCache);
+		const [first] = await nextPassAdapter.list();
+		expect(metaCache.get("legacy-object-key-abc123")?.canonical).toBe(false);
+
+		vi.mocked(hmacObjectKey).mockClear();
+		const headsBefore = bucket.requestCounts.HEAD;
+		const [second] = await nextPassAdapter.list();
+		expect(bucket.requestCounts.HEAD).toBe(headsBefore);
+		expect(vi.mocked(hmacObjectKey)).not.toHaveBeenCalled();
+		expect(second.path).toBe(first.path);
+		// Legacy key mapping still works through the public adapter methods.
+		const got = await nextPassAdapter.get(NFC_PATH);
+		expect(new TextDecoder().decode(got.plaintext)).toBe("café notes");
 	});
 });

@@ -134,7 +134,7 @@ export default class TwinePlugin extends Plugin {
 		}
 	}
 
-	private async persist(): Promise<void> {
+	private async persist(force = true): Promise<void> {
 		const target = this.getCacheTarget();
 		if (this.baseCacheTarget && this.baseCacheTarget !== target) {
 			this.baseCache = undefined;
@@ -145,6 +145,9 @@ export default class TwinePlugin extends Plugin {
 			this.persistedBaseCache = undefined;
 			this.persistedBaseCacheTarget = undefined;
 		}
+		const isDirty =
+			this.syncManifest.isDirty || this.remoteMetaCache.isDirty || Boolean(this.baseCache?.isDirty);
+		if (!force && !isDirty) return;
 		const payload: PluginData = {
 			settings: this.settings,
 			manifest: this.syncManifest.toJSON(),
@@ -153,6 +156,9 @@ export default class TwinePlugin extends Plugin {
 			baseCacheTarget: this.baseCache ? target : this.persistedBaseCacheTarget,
 		};
 		await this.saveData(payload);
+		this.syncManifest.markClean();
+		this.remoteMetaCache.markClean();
+		this.baseCache?.markClean();
 	}
 
 	private isConfigured(): boolean {
@@ -395,7 +401,9 @@ export default class TwinePlugin extends Plugin {
 			});
 
 			this.settings.lastSyncedAt = Date.now();
-			await this.persist();
+			// Idle passes change nothing in the persisted stores, so skip the
+			// ~1.5 MB data.json write unless something actually changed.
+			await this.persist(false);
 
 			for (const conflict of result.conflictCopies) this.notifyConflict(conflict.path, conflict.copyPath);
 			clean = result.errors.length === 0;

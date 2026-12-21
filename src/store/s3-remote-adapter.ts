@@ -87,9 +87,17 @@ export class S3RemoteAdapter implements RemoteAdapter {
 			let contentHash: string;
 			let hashIsLegacy: boolean;
 			let mtime: number | undefined;
+			let canonical: boolean | undefined;
 
 			if (cached && cached.etag === obj.etag) {
-				({ path, contentHash, hashIsLegacy, mtime } = cached);
+				({ path, contentHash, hashIsLegacy, mtime, canonical } = cached);
+				if (canonical === undefined) {
+					// Old persisted cache entry: fill in once and mark dirty so the
+					// next pass can skip the HMAC entirely.
+					canonical = (await hmacObjectKey(this.keys.pathHmacKey, path)) === obj.key;
+					this.metaCache.set(obj.key, { ...cached, canonical });
+				}
+				if (!canonical) this.legacyKeysByPath.set(path, obj.key);
 			} else {
 				const head = await headObject(this.config, obj.key);
 				const encPath = head.metadata[META_PATH_KEY];
@@ -101,15 +109,11 @@ export class S3RemoteAdapter implements RemoteAdapter {
 				contentHash = rawHash;
 				hashIsLegacy = head.metadata[META_HASH_VERSION_KEY] !== CURRENT_HASH_VERSION;
 				mtime = await this.decryptMtime(head.metadata[META_MTIME_KEY]);
+				canonical = (await hmacObjectKey(this.keys.pathHmacKey, path)) === obj.key;
+				if (!canonical) this.legacyKeysByPath.set(path, obj.key);
 
-				this.metaCache.set(obj.key, { etag: obj.etag, path, contentHash, hashIsLegacy, mtime });
+				this.metaCache.set(obj.key, { etag: obj.etag, path, contentHash, hashIsLegacy, mtime, canonical });
 			}
-
-			// Cheap (pure crypto, no network) so this always runs, cache hit or
-			// miss — needed on every pass to keep legacyKeysByPath current, since
-			// it's rebuilt from scratch each list() call.
-			const canonicalKey = await hmacObjectKey(this.keys.pathHmacKey, path);
-			if (canonicalKey !== obj.key) this.legacyKeysByPath.set(path, obj.key);
 
 			results.push({ objectKey: obj.key, path, etag: obj.etag, lastModified: obj.lastModified, contentHash, hashIsLegacy, mtime });
 		}
@@ -188,6 +192,7 @@ export class S3RemoteAdapter implements RemoteAdapter {
 			contentHash,
 			hashIsLegacy: false,
 			mtime: options.mtime,
+			canonical: true,
 		});
 
 		return result;

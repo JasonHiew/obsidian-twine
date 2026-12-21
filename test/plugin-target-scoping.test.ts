@@ -96,6 +96,53 @@ describe("TwinePlugin target scoping", () => {
 		expect(plugin["persistedBaseCacheTarget"]).toBeUndefined();
 	});
 
+
+	it("saves only when a store is dirty on non-forced persist", async () => {
+		await plugin.onload();
+		// Loading starts clean: idle non-forced persists write nothing.
+		await plugin["persist"](false);
+		await plugin["persist"](false);
+		expect(plugin.saveData).not.toHaveBeenCalled();
+
+		plugin["syncManifest"].set({
+			path: "note.md",
+			contentHash: "hash",
+			mtime: 1,
+			size: 1,
+			remoteEtag: "etag",
+			lastSyncedHash: "hash",
+		});
+		await plugin["persist"](false);
+		await plugin["persist"](false);
+		expect(plugin.saveData).toHaveBeenCalledTimes(1);
+
+		plugin["remoteMetaCache"].set("object-key", {
+			etag: "etag-2",
+			path: "note.md",
+			contentHash: "hash-2",
+			hashIsLegacy: false,
+		});
+		await plugin["persist"](false);
+		expect(plugin.saveData).toHaveBeenCalledTimes(2);
+	});
+
+	it("leaves stores dirty when saveData fails", async () => {
+		await plugin.onload();
+		plugin["syncManifest"].set({
+			path: "note.md",
+			contentHash: "hash",
+			mtime: 1,
+			size: 1,
+			remoteEtag: "etag",
+			lastSyncedHash: "hash",
+		});
+		(plugin.saveData as Mock).mockRejectedValueOnce(new Error("disk full"));
+		await expect(plugin["persist"](false)).rejects.toThrow("disk full");
+		expect(plugin["syncManifest"].isDirty).toBe(true);
+		await plugin["persist"](false);
+		expect(plugin.saveData).toHaveBeenCalledTimes(2);
+	});
+
 	it("discards the cache on persist if the settings target changes", async () => {
 		await plugin.onload();
 		expect(plugin["persistedBaseCache"]).toBeDefined();

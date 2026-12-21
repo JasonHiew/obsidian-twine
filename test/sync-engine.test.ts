@@ -799,3 +799,37 @@ describe("retroactive local mtime repair on noop entries", () => {
 		expect(log).toHaveBeenCalledWith(expect.stringContaining("changed on this device mid-pass"));
 	});
 });
+
+describe("idle base-cache refresh", () => {
+	it("does not read unchanged files on an idle second pass and keeps the cached base", async () => {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const cache = await makeCache();
+		vault.seed("note.md", "steady content", 1);
+
+		await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		expect(new TextDecoder().decode((await cache.get("note.md"))!)).toBe("steady content");
+		const readsAfterFirstPass = vault.readCounts.get("note.md") ?? 0;
+
+		await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		expect(vault.readCounts.get("note.md") ?? 0).toBe(readsAfterFirstPass);
+		expect(new TextDecoder().decode((await cache.get("note.md"))!)).toBe("steady content");
+	});
+
+	it("refreshes the cached base when both sides converge to new identical content", async () => {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const cache = await makeCache();
+		vault.seed("note.md", "old content", 1);
+		await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		expect(new TextDecoder().decode((await cache.get("note.md"))!)).toBe("old content");
+
+		await remote.seed("note.md", "new content", new Date(2_000_000).toISOString());
+		vault.seed("note.md", "new content", 2);
+		const result = await runSyncPass(makeCtx(vault, remote, manifest, "a", cache));
+		expect(result.plan.find((entry) => entry.path === "note.md")?.action).toBe("noop");
+		expect(new TextDecoder().decode((await cache.get("note.md"))!)).toBe("new content");
+	});
+});

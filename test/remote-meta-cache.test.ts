@@ -56,3 +56,20 @@ describe("RemoteMetaCache basic behavior", () => {
 		expect(cache.get("k1")?.contentHash).toBe("updated");
 	});
 });
+
+describe("RemoteMetaCache dirty tracking", () => {
+	it("starts clean and marks dirty only on real mutations", () => {
+		const cache = RemoteMetaCache.fromJSON({ k1: sampleMeta });
+		expect(cache.isDirty).toBe(false);
+		cache.retainOnly(new Set(["k1"]));
+		expect(cache.isDirty).toBe(false);
+		cache.set("k2", sampleMeta);
+		expect(cache.isDirty).toBe(true);
+		cache.markClean();
+		cache.retainOnly(new Set(["k1"]));
+		expect(cache.isDirty).toBe(true);
+		cache.markClean();
+		cache.markClean();
+		expect(cache.isDirty).toBe(false);
+	});
+});

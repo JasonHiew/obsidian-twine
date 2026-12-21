@@ -5,7 +5,7 @@ import { SyncManifest } from "./manifest";
 import { LocalFileState, RemoteFileState, SyncPlanEntry } from "./types";
 import { PreconditionFailedError } from "../store/s3-client";
 import { sha256Hex } from "../util/hash";
-import { BaseContentCache, isBaseCacheEligibleBytes } from "./base-cache";
+import { BaseContentCache, isBaseCacheEligibleBytes, isBaseCacheEligiblePath } from "./base-cache";
 import { mergeText } from "./text-merge";
 import { lineEndingOnlyWinner } from "./line-endings";
 
@@ -120,6 +120,9 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 
 	for (const entry of plan) {
 		if (entry.action === "noop") {
+			// Capture the manifest entry as it was before reconcileNoopManifest()
+			// possibly rewrites it for a first-time agreement or convergence.
+			const previousEntry = entry.manifestEntry;
 			let manifestChanged = reconcileNoopManifest(ctx.manifest, entry);
 			if (entry.local && entry.remote) {
 				try {
@@ -138,7 +141,9 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 				}
 			}
 			if (manifestChanged) await ctx.persistManifest();
-			if (entry.local && entry.remote && ctx.baseCache) {
+			const localChanged =
+				previousEntry === undefined || previousEntry.contentHash !== entry.local?.contentHash;
+			if (entry.local && entry.remote && ctx.baseCache && localChanged && isBaseCacheEligiblePath(entry.path)) {
 				try {
 					await ctx.baseCache.set(entry.path, await ctx.vault.readFile(entry.path));
 				} catch {

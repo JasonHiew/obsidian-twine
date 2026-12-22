@@ -767,6 +767,98 @@ describe("retroactive local mtime repair on noop entries", () => {
 		expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Restored"));
 	});
 
+	/** A phone that synced `count` notes before mtimes were preserved. `keepsOwnMtime`:
+	 * the platform ignores the mtime it is asked to set. */
+	async function seedMigratingPhone(count: number, keepsOwnMtime = false) {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		const manifest = new SyncManifest();
+		const hash = await sha256Hex(contentBytes);
+		for (let i = 0; i < count; i++) {
+			await remote.seed(`${i}.md`, content, new Date(1_000_000).toISOString(), 1_700_000_000_000);
+			vault.seed(`${i}.md`, content, 1_800_000_000_000);
+		}
+		for (const { path, etag } of await remote.list()) {
+			manifest.set({ path, contentHash: hash, mtime: 1_800_000_000_000, size: contentBytes.byteLength, remoteEtag: etag, lastSyncedHash: hash });
+		}
+		const written: string[] = [];
+		let ownClock = 1_900_000_000_000;
+		const originalWrite = vault.writeFile.bind(vault);
+		vault.writeFile = async (path, data, mtime) => {
+			written.push(path);
+			return originalWrite(path, data, keepsOwnMtime ? (ownClock += 5_000) : mtime);
+		};
+		const persistManifest = vi.fn(async () => {});
+		return { vault, manifest, written, persistManifest, ctx: { ...makeCtx(vault, remote, manifest, "phone"), persistManifest } };
+	}
+
+	it("saves the manifest once for a pass of repairs, not once per note", async () => {
+		const { ctx, written, persistManifest } = await seedMigratingPhone(50);
+		await runSyncPass(ctx);
+		expect(written).toHaveLength(50);
+		expect(persistManifest).toHaveBeenCalledTimes(1);
+
+		await runSyncPass(ctx);
+		expect(written).toHaveLength(50);
+		expect(persistManifest).toHaveBeenCalledTimes(1);
+	});
+
+	it("spreads repairs over passes when a limit is set", async () => {
+		const { ctx, vault, written } = await seedMigratingPhone(50);
+		const limited = { ...ctx, maxMtimeFixesPerPass: 20 };
+		const totals: number[] = [];
+		for (let pass = 0; pass < 4; pass++) {
+			await runSyncPass(limited);
+			totals.push(written.length);
+		}
+		expect(totals).toEqual([20, 40, 50, 50]);
+		expect((await vault.listFiles()).every((f) => f.mtime === 1_700_000_000_000)).toBe(true);
+	});
+
+	it("limits mtime uploads for old objects too", async () => {
+		const remote = new InMemoryRemote();
+		const vault = new InMemoryVault();
+		for (let i = 0; i < 5; i++) {
+			await remote.seed(`${i}.md`, content, new Date(1_000_000).toISOString());
+			vault.seed(`${i}.md`, content, 1_600_000_000_000);
+		}
+		const ctx = { ...makeCtx(vault, remote, new SyncManifest(), "phone"), maxMtimeFixesPerPass: 2 };
+		const withMtime = async () => (await remote.list()).filter((o) => o.mtime !== undefined).length;
+		await runSyncPass(ctx);
+		expect(await withMtime()).toBe(2);
+		await runSyncPass(ctx);
+		await runSyncPass(ctx);
+		expect(await withMtime()).toBe(5);
+	});
+
+	it("gives up after one write when the platform keeps its own mtimes", async () => {
+		const { ctx, written, persistManifest } = await seedMigratingPhone(50, true);
+		for (let pass = 0; pass < 3; pass++) await runSyncPass(ctx);
+		expect(written).toHaveLength(1);
+		expect(persistManifest).toHaveBeenCalledTimes(1);
+	});
+
+	it("leaves an open note alone and repairs it once it is closed", async () => {
+		const { ctx, vault, written } = await seedMigratingPhone(2);
+		await runSyncPass({ ...ctx, isOpen: (path) => path === "0.md" });
+		expect(written).toEqual(["1.md"]);
+		await runSyncPass(ctx);
+		expect(written).toEqual(["1.md", "0.md"]);
+		expect((await vault.stat("0.md")).mtime).toBe(1_700_000_000_000);
+	});
+
+	it("rehashes a file touched without edits only once", async () => {
+		const mtime = 1_700_000_000_000;
+		const { remote, vault, manifest } = await seedExistingDevice(mtime, mtime);
+		vault.seed("note.md", content, mtime + 500);
+		const ctx = makeCtx(vault, remote, manifest, "a");
+		await runSyncPass(ctx);
+		const readsAfterFirst = vault.readCounts.get("note.md");
+		await runSyncPass(ctx);
+		expect(readsAfterFirst).toBe(1);
+		expect(vault.readCounts.get("note.md")).toBe(1);
+	});
+
 	it("skips repair when local and remote mtimes are within tolerance", async () => {
 		const remoteMtime = 1_700_000_000_000;
 		const { remote, vault, manifest, getWrites } = await seedExistingDevice(remoteMtime, remoteMtime + 900);

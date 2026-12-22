@@ -20,6 +20,9 @@ import { SetupPayload } from "./src/setup-code/setup-code";
 
 /** How long a sync of this device's edits runs before the keep-open notice shows. */
 const KEEP_OPEN_DELAY_MS = 3_000;
+/** Notes whose modification time one pass may fix on a phone. Each fix rewrites
+ * or uploads a file, and Obsidian and other plugins re-index every rewrite. */
+const MOBILE_MTIME_FIXES_PER_PASS = 20;
 
 interface PluginData {
 	settings: TwineSettings;
@@ -118,6 +121,13 @@ export default class TwinePlugin extends Plugin {
 			.filter((view): view is MarkdownView => view instanceof MarkdownView)
 			.map((view) => view.save());
 		await Promise.allSettled(saves);
+	}
+
+	/** Asked when needed, not once per pass: a note can be opened mid-pass. */
+	private isOpenInEditor(path: string): boolean {
+		return this.app.workspace
+			.getLeavesOfType("markdown")
+			.some((leaf) => leaf.view instanceof MarkdownView && leaf.view.file !== null && normalizePath(leaf.view.file.path) === path);
 	}
 
 	private async loadSettingsAndManifest(): Promise<void> {
@@ -390,6 +400,8 @@ export default class TwinePlugin extends Plugin {
 
 			const result = await runSyncPass({
 				vault,
+				isOpen: (path) => this.isOpenInEditor(path),
+				maxMtimeFixesPerPass: Platform.isMobile ? MOBILE_MTIME_FIXES_PER_PASS : undefined,
 				shouldSync: (path) => vault.shouldSync(path),
 				remote: new S3RemoteAdapter(s3Config, keys, this.remoteMetaCache),
 				manifest: this.syncManifest,

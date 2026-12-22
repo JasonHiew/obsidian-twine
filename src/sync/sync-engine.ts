@@ -15,8 +15,9 @@ export interface SyncEngineContext {
 	manifest: SyncManifest;
 	deviceName: string;
 	hashFn: (bytes: Uint8Array) => Promise<string>;
-	/** Persist the manifest after every successful mutation, not just at pass end —
-	 * so a crash mid-pass doesn't lose progress already made (Spike 3 test case). */
+	/** Persist the manifest after every transfer, not just at pass end — so a
+	 * crash mid-pass doesn't lose progress already made (Spike 3 test case).
+	 * Bookkeeping for files that already match is saved once per pass. */
 	persistManifest: () => Promise<void>;
 	baseCache?: BaseContentCache;
 	log?: (message: string) => void;
@@ -25,6 +26,14 @@ export interface SyncEngineContext {
 	 * example config-folder files while config sync is off on this device).
 	 * Omitted means every path is in scope. */
 	shouldSync?: (path: string) => boolean;
+	/** Whether the note is open in an editor on this device. Its mtime is not
+	 * repaired until it is closed: that rewrites the file under the user's
+	 * cursor for no change in content. */
+	isOpen?: (path: string) => boolean;
+	/** Most mtime repairs and mtime uploads in one pass; the rest wait for the
+	 * next passes. Omitted means no limit. A phone sets it, so the one-time
+	 * migration of a whole vault doesn't freeze the app. */
+	maxMtimeFixesPerPass?: number;
 }
 
 export interface SyncPassResult {
@@ -52,6 +61,10 @@ export class LocalChangedError extends Error {
 /** One pass's context: the caller's, plus what the pass reports back. */
 interface PassContext extends SyncEngineContext {
 	conflictCopies: { path: string; copyPath: string }[];
+	/** mtime repairs and mtime uploads done so far in this pass. */
+	mtimeFixes: number;
+	/** Set once a repair shows that this vault keeps its own mtimes. */
+	mtimeRestoreUnsupported: boolean;
 }
 
 /** Builds fresh local file states, rehashing only files whose mtime/size changed
@@ -109,7 +122,7 @@ async function computeRemoteStates(ctx: SyncEngineContext): Promise<RemoteFileSt
 }
 
 export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPassResult> {
-	const ctx: PassContext = { ...callerCtx, conflictCopies: [] };
+	const ctx: PassContext = { ...callerCtx, conflictCopies: [], mtimeFixes: 0, mtimeRestoreUnsupported: false };
 	const [localStates, remoteStates] = await Promise.all([
 		computeLocalStates(ctx),
 		computeRemoteStates(ctx),
@@ -117,6 +130,12 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 
 	const plan = buildSyncPlan(ctx.manifest, localStates, remoteStates);
 	const errors: { path: string; error: unknown }[] = [];
+	// Noop entries only change bookkeeping, so they are saved once, after the
+	// loop (or with the next transfer). Saving after each one made the mtime
+	// migration rewrite the whole plugin data file, over 1 MB, once per note,
+	// which could freeze a phone for minutes. A pass cut off before the save loses
+	// nothing: the next one rehashes those files and records them again.
+	let unsavedNoops = false;
 
 	for (const entry of plan) {
 		if (entry.action === "noop") {
@@ -140,7 +159,7 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 					}
 				}
 			}
-			if (manifestChanged) await ctx.persistManifest();
+			if (manifestChanged) unsavedNoops = true;
 			const localChanged =
 				previousEntry === undefined || previousEntry.contentHash !== entry.local?.contentHash;
 			if (entry.local && entry.remote && ctx.baseCache && localChanged && isBaseCacheEligiblePath(entry.path)) {
@@ -156,6 +175,7 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 		try {
 			await applyEntry(ctx, entry);
 			await ctx.persistManifest();
+			unsavedNoops = false;
 		} catch (error) {
 			if (error instanceof LocalChangedError) {
 				ctx.log?.(`${entry.path} changed on this device mid-pass, will reconcile next pass`);
@@ -171,6 +191,7 @@ export async function runSyncPass(callerCtx: SyncEngineContext): Promise<SyncPas
 		}
 	}
 
+	if (unsavedNoops) await ctx.persistManifest();
 	return { plan, errors, conflictCopies: ctx.conflictCopies };
 }
 
@@ -198,7 +219,15 @@ function reconcileNoopManifest(manifest: SyncManifest, entry: SyncPlanEntry): bo
 			entry.manifestEntry.lastSyncedHash === entry.local.contentHash &&
 			entry.manifestEntry.remoteEtag === entry.remote.etag;
 
-		if (upToDate) return false;
+		if (upToDate) {
+			// Same content, but touched since the last sync (a git checkout, a save
+			// without edits). Record the new mtime, or computeLocalStates() misses
+			// its unchanged-check and rehashes the file on every pass from now on.
+			const previous = entry.manifestEntry!;
+			if (previous.mtime === entry.local.mtime && previous.size === entry.local.size) return false;
+			manifest.set({ ...previous, mtime: entry.local.mtime, size: entry.local.size });
+			return true;
+		}
 
 		manifest.set({
 			path: entry.path,
@@ -227,10 +256,12 @@ const MTIME_REPAIR_TOLERANCE_MS = 1000;
  * from the bucket. Conditional on the listed etag so a concurrent edit is
  * never overwritten (next pass handles it).
  */
-async function backfillNoopMtime(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<boolean> {
+async function backfillNoopMtime(ctx: PassContext, entry: SyncPlanEntry): Promise<boolean> {
 	const local = entry.local;
 	const remote = entry.remote;
 	if (!local || !remote || local.contentHash !== remote.contentHash) return false;
+	if (mtimeFixLimitReached(ctx)) return false;
+	ctx.mtimeFixes++;
 
 	const bytes = await ctx.vault.readFile(entry.path);
 	if ((await ctx.hashFn(bytes)) !== local.contentHash) throw new LocalChangedError(entry.path);
@@ -257,20 +288,35 @@ async function backfillNoopMtime(ctx: SyncEngineContext, entry: SyncPlanEntry): 
  * carrying sync-time mtimes, and matching content hashes, so they stay noop
  * forever. When both sides exist with identical content and the remote object
  * knows its source mtime, restore that mtime locally without changing bytes.
+ * Not every platform honours the requested mtime. The first repair that
+ * doesn't take is remembered for the object's etag, and so is every other
+ * candidate of the pass without being written, so an unsupported vault gets
+ * one pointless write instead of a rewrite of every note on every pass.
  * Returns true if the manifest was updated (caller persists only then).
  */
-async function repairNoopMtime(ctx: SyncEngineContext, entry: SyncPlanEntry): Promise<boolean> {
+async function repairNoopMtime(ctx: PassContext, entry: SyncPlanEntry): Promise<boolean> {
 	const local = entry.local;
 	const remote = entry.remote;
 	if (!local || !remote || remote.mtime === undefined) return false;
 	if (local.contentHash !== remote.contentHash) return false;
 	if (Math.abs(local.mtime - remote.mtime) <= MTIME_REPAIR_TOLERANCE_MS) return false;
+	const known = ctx.manifest.get(entry.path);
+	if (known?.mtimeRepairFailedEtag === remote.etag) return false;
+	if (ctx.isOpen?.(entry.path)) return false;
+	if (ctx.mtimeRestoreUnsupported) {
+		if (!known) return false;
+		ctx.manifest.set({ ...known, mtimeRepairFailedEtag: remote.etag });
+		return true;
+	}
+	if (mtimeFixLimitReached(ctx)) return false;
+	ctx.mtimeFixes++;
 
 	const bytes = await ctx.vault.readFile(entry.path);
 	if ((await ctx.hashFn(bytes)) !== local.contentHash) throw new LocalChangedError(entry.path);
 	await assertLocalUnchanged(ctx, entry.path, local.contentHash);
 	await ctx.vault.writeFile(entry.path, bytes, remote.mtime);
 	const stat = await ctx.vault.stat(entry.path);
+	const restored = Math.abs(stat.mtime - remote.mtime) <= MTIME_REPAIR_TOLERANCE_MS;
 	ctx.manifest.set({
 		path: entry.path,
 		contentHash: local.contentHash,
@@ -278,9 +324,19 @@ async function repairNoopMtime(ctx: SyncEngineContext, entry: SyncPlanEntry): Pr
 		size: stat.size,
 		remoteEtag: remote.etag,
 		lastSyncedHash: local.contentHash,
+		...(restored ? {} : { mtimeRepairFailedEtag: remote.etag }),
 	});
-	ctx.log?.(`Restored modification time for ${entry.path}`);
+	if (restored) {
+		ctx.log?.(`Restored modification time for ${entry.path}`);
+	} else {
+		ctx.mtimeRestoreUnsupported = true;
+		ctx.log?.(`This device keeps its own modification times (tried ${entry.path}); not restoring them`);
+	}
 	return true;
+}
+
+function mtimeFixLimitReached(ctx: PassContext): boolean {
+	return ctx.maxMtimeFixesPerPass !== undefined && ctx.mtimeFixes >= ctx.maxMtimeFixesPerPass;
 }
 
 async function applyEntry(ctx: PassContext, entry: SyncPlanEntry): Promise<void> {

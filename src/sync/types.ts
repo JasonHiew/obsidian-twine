@@ -9,6 +9,10 @@ export interface ManifestEntry {
 	remoteEtag: string;
 	/** Content hash as last observed on the remote after a successful sync. */
 	lastSyncedHash: string;
+	/** ETag of the object whose mtime this device could not restore: the vault
+	 * accepted the write but kept its own mtime. Not tried again for that
+	 * object, or every pass would rewrite the file (see repairNoopMtime()). */
+	mtimeRepairFailedEtag?: string;
 	deleted?: boolean;
 }
 

@@ -18,7 +18,10 @@ export class SyncQueue {
 		// Mutable so the debounce setting applies without a reload (from
 		// engassa/obsidian-twine#2 by David Petkov).
 		private debounceMs: number,
-		private readonly runSyncPass: () => Promise<void>
+		private readonly runSyncPass: () => Promise<void>,
+		// The main workspace window. Passed explicitly so native mobile
+		// settings (their own document/window) can never capture the timers.
+		private readonly win: Window = window
 	) {}
 
 	setDebounceMs(debounceMs: number): void {
@@ -31,8 +34,8 @@ export class SyncQueue {
 
 	/** Call on any event that should eventually trigger a sync pass. */
 	schedule(): void {
-		if (this.timer !== undefined) window.clearTimeout(this.timer);
-		this.timer = window.setTimeout(() => void this.trigger("debounced"), this.debounceMs);
+		if (this.timer !== undefined) this.win.clearTimeout(this.timer);
+		this.timer = this.win.setTimeout(() => void this.trigger("debounced"), this.debounceMs);
 	}
 
 	/** Runs a sync pass immediately (e.g. manual "Sync now" command). When a
@@ -40,7 +43,7 @@ export class SyncQueue {
 	 * running pass may have listed the vault before the edit this call is for. */
 	async triggerNow(): Promise<void> {
 		if (this.timer !== undefined) {
-			window.clearTimeout(this.timer);
+			this.win.clearTimeout(this.timer);
 			this.timer = undefined;
 		}
 		await this.trigger("now");
@@ -69,7 +72,7 @@ export class SyncQueue {
 	}
 
 	dispose(): void {
-		if (this.timer !== undefined) window.clearTimeout(this.timer);
+		if (this.timer !== undefined) this.win.clearTimeout(this.timer);
 		this.timer = undefined;
 		this.pending = "none";
 	}

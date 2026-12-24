@@ -43,11 +43,39 @@ body.is-mobile.twine-sync-error::before {
 }
 
 /* Obsidian 1.16+ mobile Native interface draws the header and status bar
- * outside the web view. --native-header-inset marks where web content begins;
- * sit the sync bar just below the native header instead of at raw top: 0. */
+ * outside the web view. --native-header-inset is 0 in the main window on
+ * iPhone, so a body pseudo-element still paints above the clock. Suppress it
+ * and draw the state line at the top of the active note pane instead, which
+ * Obsidian already lays out below the native header. */
 body.is-mobile.has-native-chrome.twine-sync-pending::before,
 body.is-mobile.has-native-chrome.twine-sync-syncing::before,
 body.is-mobile.has-native-chrome.twine-sync-error::before {
-	top: var(--native-header-inset, 0px);
+	content: none;
+}
+
+body.is-mobile.has-native-chrome.twine-sync-pending .workspace-leaf.mod-active > .workspace-leaf-content::before,
+body.is-mobile.has-native-chrome.twine-sync-syncing .workspace-leaf.mod-active > .workspace-leaf-content::before,
+body.is-mobile.has-native-chrome.twine-sync-error .workspace-leaf.mod-active > .workspace-leaf-content::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
 	height: 4px;
+	z-index: var(--layer-notice, 1000);
+	pointer-events: none;
+	opacity: 0.85;
+}
+
+body.is-mobile.has-native-chrome.twine-sync-pending .workspace-leaf.mod-active > .workspace-leaf-content::before {
+	background-color: var(--color-orange, #e9973f);
+}
+
+body.is-mobile.has-native-chrome.twine-sync-syncing .workspace-leaf.mod-active > .workspace-leaf-content::before {
+	background-color: var(--color-blue, #086ddd);
+	animation: twine-sync-pulse 1.2s ease-in-out infinite;
+}
+
+body.is-mobile.has-native-chrome.twine-sync-error .workspace-leaf.mod-active > .workspace-leaf-content::before {
+	background-color: var(--color-red, #e93147);
 }

@@ -78,11 +78,16 @@ export default class TwinePlugin extends Plugin {
 		this.addCommand({
 			id: "sync-now",
 			name: "Sync now",
+			icon: "refresh-cw",
 			callback: () => void this.queue?.triggerNow(),
 		});
 
-		this.queue = new SyncQueue(effectiveDebounceMs(this.settings, Platform.isMobile), () => this.runPass());
+		const workspaceEl = this.workspaceContainer();
+		const win = workspaceEl?.win ?? (globalThis as unknown as { window: Window }).window;
+		this.queue = new SyncQueue(effectiveDebounceMs(this.settings, Platform.isMobile), () => this.runPass(), win);
 		this.triggerController = registerSyncTriggers(this, this.app, this.queue, this.getTriggerSettings(), {
+			doc: workspaceEl?.doc,
+			win: workspaceEl?.win,
 			onLocalChange: (path) => {
 				// Unconfigured, nothing will ever sync it: don't show it as pending.
 				if (this.isConfigured()) this.syncState.noteLocalChange(path === undefined ? undefined : normalizePath(path));
@@ -95,6 +100,15 @@ export default class TwinePlugin extends Plugin {
 		this.queue?.dispose();
 		this.hideKeepOpenNotice();
 		this.setBodyState(undefined);
+	}
+
+	/** The main workspace element; guards old Obsidian/tests without containerEl. */
+	private workspaceContainer(): HTMLElement | undefined {
+		return (this.app as unknown as { workspace?: { containerEl?: HTMLElement } } | undefined)?.workspace?.containerEl;
+	}
+
+	private mainWin(): Window {
+		return this.workspaceContainer()?.win ?? (globalThis as unknown as { window: Window }).window;
 	}
 
 	async saveSettings(): Promise<void> {
@@ -345,7 +359,7 @@ export default class TwinePlugin extends Plugin {
 		const message = "🧵 Twine: still syncing your edits, keep Obsidian open.";
 		if (this.keepOpenNotice) this.keepOpenNotice.setMessage(message);
 		else if (this.keepOpenTimer === undefined) {
-			this.keepOpenTimer = window.setTimeout(() => {
+			this.keepOpenTimer = this.mainWin().setTimeout(() => {
 				this.keepOpenTimer = undefined;
 				if (this.syncState.state === "syncing") this.showKeepOpenNotice(message);
 			}, KEEP_OPEN_DELAY_MS);
@@ -358,14 +372,17 @@ export default class TwinePlugin extends Plugin {
 	}
 
 	private hideKeepOpenNotice(): void {
-		if (this.keepOpenTimer !== undefined) window.clearTimeout(this.keepOpenTimer);
+		if (this.keepOpenTimer !== undefined) this.mainWin().clearTimeout(this.keepOpenTimer);
 		this.keepOpenTimer = undefined;
 		this.keepOpenNotice?.hide();
 		this.keepOpenNotice = undefined;
 	}
 
 	private setBodyState(state: SyncDisplayState | undefined): void {
-		const body = globalThis.document?.body;
+		// Native mobile settings render in their own document; always touch the
+		// main workspace document's body, never a global or active document.
+		const doc = this.workspaceContainer()?.doc ?? (globalThis as { document?: Document }).document;
+		const body = doc?.body;
 		if (!body) return;
 		for (const s of ["pending", "syncing", "error"] as const) body.toggleClass(`twine-sync-${s}`, s === state);
 	}
@@ -470,7 +487,11 @@ export default class TwinePlugin extends Plugin {
 		// One notice at a time: further copies update it rather than stacking a
 		// new notice per copy over the editor. Tapping it closes it; the next
 		// copy then starts a fresh one.
-		const stillShown = this.conflictNotice?.noticeEl?.isConnected === true;
+		// Native notices keep their containerEl in the page hidden while shown;
+		// fall back to noticeEl for older Obsidian and test doubles.
+		const stillShown =
+			this.conflictNotice?.containerEl?.isConnected === true ||
+			this.conflictNotice?.noticeEl?.isConnected === true;
 		if (!stillShown) this.conflictCounts.clear();
 		this.conflictCounts.set(path, (this.conflictCounts.get(path) ?? 0) + 1);
 

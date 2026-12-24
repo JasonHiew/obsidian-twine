@@ -355,7 +355,7 @@ export class TwineSettingTab extends PluginSettingTab {
 		}
 		const password = generateSetupPassword();
 		const code = await createSetupCode(payloadFromSettings(settings), password);
-		await navigator.clipboard.writeText(code);
+		await (this.containerEl.win ?? window).navigator.clipboard.writeText(code);
 		new SetupCodeCreatedModal(this.app, code, password).open();
 	}
 
@@ -387,7 +387,7 @@ export class TwineSettingTab extends PluginSettingTab {
 
 		const recoveryKey = await exportRecoveryKey(keys);
 
-		await navigator.clipboard.writeText(recoveryKey);
+		await (this.containerEl.win ?? window).navigator.clipboard.writeText(recoveryKey);
 		new Notice("Recovery key copied to clipboard. Store it somewhere safe outside this vault.");
 	}
 

@@ -31,13 +31,13 @@ export class SetupCodeCreatedModal extends Modal {
 		new Setting(contentEl)
 			.addButton((b) =>
 				b.setButtonText("Copy password").onClick(async () => {
-					await navigator.clipboard.writeText(this.password);
+					await (this.contentEl.win ?? window).navigator.clipboard.writeText(this.password);
 					new Notice("Password copied. Copy the code again before pasting it elsewhere.");
 				})
 			)
 			.addButton((b) =>
 				b.setButtonText("Copy code again").onClick(async () => {
-					await navigator.clipboard.writeText(this.code);
+					await (this.contentEl.win ?? window).navigator.clipboard.writeText(this.code);
 					new Notice("Setup code copied.");
 				})
 			)
